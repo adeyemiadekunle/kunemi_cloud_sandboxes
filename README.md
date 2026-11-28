@@ -1,6 +1,6 @@
-# OpenSandboxes
+# Kunemi Cloud Sandboxes
 
-A self-hosted sandbox platform with a Rust/Axum API, PostgreSQL, and a TanStack Start dashboard with TanStack Query. TanStack Start builds a static application shell that Axum serves on the same origin as the API. A separately installed NVIDIA OpenShell gateway runs sandbox workloads. Stripe Checkout and the customer portal handle subscription payments.
+Kunemi Cloud Sandboxes is a self-hosted platform for launching isolated environments on NVIDIA OpenShell. Users sign in, manage their subscriptions, and run commands from a browser console. A Rust/Axum service serves the TanStack Start dashboard and API on the same origin. PostgreSQL stores accounts, sessions, and sandbox records. Stripe Checkout and the customer portal handle subscription payments.
 
 See the [implementation plan](PLAN.md) and [changelog](CHANGELOG.md) for project status.
 
@@ -9,31 +9,33 @@ See the [implementation plan](PLAN.md) and [changelog](CHANGELOG.md) for project
 | `apps/api` | Rust control plane, accounts, billing, and OpenShell lifecycle |
 | `apps/web` | TanStack Start dashboard |
 
-## Run the backend alone
+## Quick start
 
-Install current stable Rust and start a local PostgreSQL instance. The repository includes a development database using Docker Compose.
+You’ll need stable Rust, Node.js 22.12 or newer, and PostgreSQL. The following commands use Docker Compose to start the development database.
 
 ```sh
+git clone https://github.com/adeyemiadekunle/kunemi_cloud_sandboxes.git
+cd kunemi_cloud_sandboxes
 docker compose up -d --wait db
 export DATABASE_URL=postgresql://opensandboxes:opensandboxes@127.0.0.1:5432/opensandboxes
-APP_SERVE_WEB=false cargo run --locked
-```
-
-From another terminal, run `curl -fsS http://127.0.0.1:3000/api/health`. The endpoint returns `{"status":"ok"}` when it can query the migrated PostgreSQL database. The API applies SQLx migrations from `apps/api/migrations` at startup.
-
-## Run locally
-
-Start PostgreSQL and export `DATABASE_URL` as shown above. Install Node.js 22.12 or newer and run these commands from the repository root.
-
-```sh
 npm ci
 npm run build
 cargo run --locked
 ```
 
-Open http://127.0.0.1:3000. Register with an email and a password of at least 12 characters. Launch a sandbox, select **Connect**, then run `pwd`, `ls`, or `whoami`. Demo mode stores accounts locally and simulates command output. It runs without Stripe or OpenShell credentials. Use a separate database for live mode.
+Open [the local dashboard](http://127.0.0.1:3000), register with a password of at least 12 characters, and launch a sandbox. Select **Connect** and try `pwd`, `ls`, or `whoami`. Demo mode stores accounts in the development PostgreSQL database and simulates command output. It runs without Stripe or OpenShell credentials. Use a separate database for live mode.
 
-For frontend hot reload, run `APP_BIND=127.0.0.1:3001 cargo run --locked` in one terminal and `npm run dev` in another. Open the same browser URL. Vite proxies `/api` to Axum.
+## Backend development
+
+With PostgreSQL running and `DATABASE_URL` exported, start the Rust API by itself.
+
+```sh
+APP_SERVE_WEB=false cargo run --locked
+```
+
+From another terminal, run `curl -fsS http://127.0.0.1:3000/api/health`. The endpoint returns `{"status":"ok"}` when it can query the migrated PostgreSQL database. The API applies SQLx migrations from `apps/api/migrations` at startup.
+
+For frontend hot reload, run `APP_BIND=127.0.0.1:3001 APP_SERVE_WEB=false cargo run --locked` in one terminal and `npm run dev` in another. Open the local dashboard on port 3000. Vite proxies `/api` to Axum.
 
 ## Verify and deliver a release
 
