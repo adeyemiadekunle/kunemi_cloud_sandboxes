@@ -37,7 +37,7 @@ From another terminal, run `curl -fsS http://127.0.0.1:3000/api/health`. The end
 
 For frontend hot reload, run `APP_BIND=127.0.0.1:3001 APP_SERVE_WEB=false cargo run --locked` in one terminal and `npm run dev` in another. Open the local dashboard on port 3000. Vite proxies `/api` to Axum.
 
-## Verify and deliver a release
+## Run verification checks
 
 Use the local development database or a disposable PostgreSQL instance. The SQLx test role needs permission to create temporary test databases.
 
@@ -53,12 +53,17 @@ npm run test:startup
 npm run test:release
 npx playwright install chromium
 npm run test:e2e
-bash scripts/package-release.sh
 ```
 
 Use `npm run format` to apply Prettier. The startup test verifies that the release binary serves the API by itself with PostgreSQL and exits with a clear error if `DATABASE_URL` is missing. The release check boots the full app, loads the dashboard shell, verifies its PostgreSQL-backed health response, and measures 100 sequential health requests after warmup. Its budgets are 15 MiB for the binary, 160 KiB for all gzipped frontend JavaScript, 10 seconds to readiness, and 100 ms for health-request p95. These timings measure the local control plane and database.
 
-[GitHub Actions](.github/workflows/ci.yml) runs the checks on pull requests, pushes to `main`, and version tags. A successful `v*` tag run publishes a Linux x86-64 bundle and SHA-256 checksum to GitHub Releases. For self-hosting, verify the checksum, extract the bundle, and run `./openshell-cloud` from its root with the service environment configured. Live sandbox execution uses the OpenShell CLI installed on the deployment host.
+[CI](.github/workflows/ci.yml) runs these checks on pull requests and pushes to `main`.
+
+## Publish a release
+
+The [release workflow](.github/workflows/release.yml) runs on `v*` tags. It calls CI for the tagged commit, checks the resulting bundle checksum, and publishes the verified Linux x86-64 bundle and checksum to GitHub Releases.
+
+To create the bundle locally after building and testing, run `bash scripts/package-release.sh`. For self-hosting, verify the checksum, extract the bundle, and run `./openshell-cloud` from its root with the service environment configured. Live sandbox execution uses the OpenShell CLI installed on the deployment host.
 
 ## Set up a live pilot
 
