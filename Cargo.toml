@@ -1,3 +1,6 @@
 [workspace]
 members = ["apps/api"]
 resolver = "3"
+
+[profile.release]
+strip = "symbols"

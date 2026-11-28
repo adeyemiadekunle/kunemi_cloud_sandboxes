@@ -1,12 +1,11 @@
 use super::*;
-use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
 };
 
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub struct Sandbox {
     id: String,
     label: String,
@@ -14,23 +13,12 @@ pub struct Sandbox {
     expires: i64,
 }
 
-fn row(record: &rusqlite::Row<'_>) -> rusqlite::Result<Sandbox> {
-    Ok(Sandbox {
-        id: record.get(0)?,
-        label: record.get(1)?,
-        state: record.get(2)?,
-        expires: record.get(3)?,
-    })
-}
-
-fn owned(app: &App, user: &auth::User, id: &str) -> Result<Sandbox> {
-    app.db()
-        .query_row(
-            "SELECT id,label,state,expires FROM sandboxes WHERE id=?1 AND owner=?2",
-            params![id, user.id],
-            row,
-        )
-        .optional()?
+async fn owned(app: &App, user: &auth::User, id: &str) -> Result<Sandbox> {
+    sqlx::query_as("SELECT id,label,state,expires FROM sandboxes WHERE id=$1 AND owner=$2")
+        .bind(id)
+        .bind(&user.id)
+        .fetch_optional(app.db())
+        .await?
         .ok_or(Error(StatusCode::NOT_FOUND, "Sandbox not found"))
 }
 
@@ -45,14 +33,13 @@ fn entitlement(user: &auth::User) -> Result<()> {
 }
 
 pub async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<Sandbox>>> {
-    let user = auth::user(&app, &headers)?;
-    let db = app.db();
-    let mut query = db.prepare(
-        "SELECT id,label,state,expires FROM sandboxes WHERE owner=?1 ORDER BY created DESC",
-    )?;
-    let records = query
-        .query_map([user.id], row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let user = auth::user(&app, &headers).await?;
+    let records = sqlx::query_as(
+        "SELECT id,label,state,expires FROM sandboxes WHERE owner=$1 ORDER BY created DESC",
+    )
+    .bind(user.id)
+    .fetch_all(app.db())
+    .await?;
     Ok(Json(records))
 }
 
@@ -66,7 +53,7 @@ pub async fn create(
     headers: HeaderMap,
     Json(input): Json<Create>,
 ) -> Result<(StatusCode, Json<Sandbox>)> {
-    let user = auth::user(&app, &headers)?;
+    let user = auth::user(&app, &headers).await?;
     entitlement(&user)?;
     let label = input.label.trim();
     if label.is_empty() || label.chars().count() > 40 || label.chars().any(char::is_control) {
@@ -77,13 +64,26 @@ pub async fn create(
     let id = format!("cloud-{}", &token()[..24]);
     let expires = now() + 3600;
     let state = if app.0.demo { "ready" } else { "queued" };
-    let added = app.db().execute(
-        "INSERT INTO sandboxes SELECT ?1,?2,?3,?4,?5,?6
-         WHERE (SELECT count(*) FROM sandboxes WHERE owner=?2)<2
+    let mut tx = app.db().begin().await?;
+    // Serialize capacity claims across database connections before counting active rows.
+    sqlx::query("SELECT key FROM settings WHERE key='mode' FOR UPDATE")
+        .fetch_one(&mut *tx)
+        .await?;
+    let added = sqlx::query(
+        "INSERT INTO sandboxes (id,owner,label,state,expires,created) SELECT $1,$2,$3,$4,$5,$6
+         WHERE (SELECT count(*) FROM sandboxes WHERE owner=$2)<2
          AND (SELECT count(*) FROM sandboxes)<32",
-        params![id, user.id, label, state, expires, now()],
-    )?;
-    if added == 0 {
+    )
+    .bind(&id)
+    .bind(&user.id)
+    .bind(label)
+    .bind(state)
+    .bind(expires)
+    .bind(now())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if added.rows_affected() == 0 {
         return Err(Error(
             StatusCode::CONFLICT,
             "Sandbox capacity reached. Delete a sandbox or try again later.",
@@ -105,14 +105,18 @@ pub async fn remove(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<StatusCode> {
-    let user = auth::user(&app, &headers)?;
-    let sandbox = owned(&app, &user, &id)?;
+    let user = auth::user(&app, &headers).await?;
+    let sandbox = owned(&app, &user, &id).await?;
     if app.0.demo {
-        app.db()
-            .execute("DELETE FROM sandboxes WHERE id=?1", [&id])?;
+        sqlx::query("DELETE FROM sandboxes WHERE id=$1")
+            .bind(&id)
+            .execute(app.db())
+            .await?;
     } else if sandbox.state != "deleting" {
-        app.db()
-            .execute("UPDATE sandboxes SET state='deleting' WHERE id=?1", [&id])?;
+        sqlx::query("UPDATE sandboxes SET state='deleting' WHERE id=$1")
+            .bind(&id)
+            .execute(app.db())
+            .await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -161,6 +165,7 @@ async fn run(app: &App, args: &[&str], timeout: u64) -> Result<Output> {
         .env_remove("STRIPE_SECRET_KEY")
         .env_remove("STRIPE_WEBHOOK_SECRET")
         .env_remove("REGISTRATION_CODE")
+        .env_remove("DATABASE_URL")
         .spawn()
         .map_err(|err| {
             eprintln!("OpenShell CLI failed to start: {err}");
@@ -187,8 +192,8 @@ pub async fn exec(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(input): Json<Execution>,
 ) -> Result<Json<serde_json::Value>> {
-    let user = auth::user(&app, &headers)?;
-    let sandbox = owned(&app, &user, &id)?;
+    let user = auth::user(&app, &headers).await?;
+    let sandbox = owned(&app, &user, &id).await?;
     entitlement(&user)?;
     if sandbox.state != "ready" || sandbox.expires <= now() {
         return Err(Error(StatusCode::CONFLICT, "Sandbox is unavailable"));
@@ -238,30 +243,39 @@ pub async fn exec(
     Ok(Json(json!(output)))
 }
 
-fn pending(app: &App) -> Result<Option<(String, String)>> {
+async fn pending(app: &App) -> Result<Option<(String, String)>> {
     let db = app.db();
-    db.execute("DELETE FROM sessions WHERE expires<=?1", [now()])?;
+    let timestamp = now();
+    sqlx::query("DELETE FROM sessions WHERE expires<=$1")
+        .bind(timestamp)
+        .execute(db)
+        .await?;
     if app.0.demo {
-        db.execute("DELETE FROM sandboxes WHERE expires<=?1", [now()])?;
+        sqlx::query("DELETE FROM sandboxes WHERE expires<=$1")
+            .bind(timestamp)
+            .execute(db)
+            .await?;
         return Ok(None);
     }
-    db.execute(
-        "UPDATE sandboxes SET state='deleting' WHERE expires<=?1 AND state!='deleting'",
-        [now()],
-    )?;
-    Ok(db.query_row("SELECT id,state FROM sandboxes WHERE state IN ('queued','deleting') ORDER BY CASE state WHEN 'queued' THEN 0 ELSE 1 END, created LIMIT 1",
-        [], |row| Ok((row.get(0)?,row.get(1)?))).optional()?)
+    sqlx::query("UPDATE sandboxes SET state='deleting' WHERE expires<=$1 AND state!='deleting'")
+        .bind(timestamp)
+        .execute(db)
+        .await?;
+    Ok(sqlx::query_as("SELECT id,state FROM sandboxes WHERE state IN ('queued','deleting') ORDER BY CASE state WHEN 'queued' THEN 0 ELSE 1 END, created LIMIT 1")
+        .fetch_optional(db).await?)
 }
 
 async fn reconcile(app: &App) -> Result<()> {
-    let Some((id, state)) = pending(app)? else {
+    let Some((id, state)) = pending(app).await? else {
         return Ok(());
     };
     if state == "queued" {
-        if app.db().execute(
-            "UPDATE sandboxes SET state='provisioning' WHERE id=?1 AND state='queued'",
-            [&id],
-        )? == 0
+        if sqlx::query("UPDATE sandboxes SET state='provisioning' WHERE id=$1 AND state='queued'")
+            .bind(&id)
+            .execute(app.db())
+            .await?
+            .rows_affected()
+            == 0
         {
             return Ok(());
         }
@@ -296,18 +310,21 @@ async fn reconcile(app: &App) -> Result<()> {
             }
             "deleting"
         };
-        app.db().execute(
-            "UPDATE sandboxes SET state=?1 WHERE id=?2 AND state='provisioning'",
-            params![state, id],
-        )?;
+        sqlx::query("UPDATE sandboxes SET state=$1 WHERE id=$2 AND state='provisioning'")
+            .bind(state)
+            .bind(&id)
+            .execute(app.db())
+            .await?;
     } else {
         let result = run(app, &["sandbox", "delete", &id], 30).await?;
         if result.exit_code == Some(0)
             && !result.stdout.to_ascii_lowercase().contains("pending")
             && !result.stderr.to_ascii_lowercase().contains("pending")
         {
-            app.db()
-                .execute("DELETE FROM sandboxes WHERE id=?1", [&id])?;
+            sqlx::query("DELETE FROM sandboxes WHERE id=$1")
+                .bind(&id)
+                .execute(app.db())
+                .await?;
         } else if result.exit_code != Some(0) {
             let check = run(app, &["sandbox", "get", &id, "--output", "json"], 15).await?;
             let message = check.stderr.to_ascii_lowercase();
@@ -315,24 +332,28 @@ async fn reconcile(app: &App) -> Result<()> {
                 && (message.contains("notfound") || message.contains("not found"))
                 && message.contains(&id)
             {
-                app.db()
-                    .execute("DELETE FROM sandboxes WHERE id=?1", [&id])?;
+                sqlx::query("DELETE FROM sandboxes WHERE id=$1")
+                    .bind(&id)
+                    .execute(app.db())
+                    .await?;
             }
         }
-        app.db().execute(
-            "UPDATE sandboxes SET created=?1 WHERE id=?2 AND state='deleting'",
-            params![now(), id],
-        )?;
+        sqlx::query("UPDATE sandboxes SET created=$1 WHERE id=$2 AND state='deleting'")
+            .bind(now())
+            .bind(&id)
+            .execute(app.db())
+            .await?;
     }
     Ok(())
 }
 
 pub fn start_cleanup(app: App) {
     tokio::spawn(async move {
-        if let Err(error) = app.db().execute(
-            "UPDATE sandboxes SET state='deleting' WHERE state='provisioning'",
-            [],
-        ) {
+        if let Err(error) =
+            sqlx::query("UPDATE sandboxes SET state='deleting' WHERE state='provisioning'")
+                .execute(app.db())
+                .await
+        {
             eprintln!("Could not recover pending sandboxes: {error}");
         }
         let mut interval = tokio::time::interval(Duration::from_secs(3));

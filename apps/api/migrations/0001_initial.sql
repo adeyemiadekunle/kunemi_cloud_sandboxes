@@ -1,5 +1,3 @@
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users (
@@ -8,19 +6,21 @@ CREATE TABLE IF NOT EXISTS users (
     password TEXT NOT NULL,
     stripe_customer TEXT UNIQUE,
     checkout TEXT,
-    subscribed INTEGER NOT NULL DEFAULT 0
+    subscribed BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE TABLE IF NOT EXISTS sessions (
     hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id),
-    expires INTEGER NOT NULL
+    expires BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sandboxes (
     id TEXT PRIMARY KEY,
     owner TEXT NOT NULL REFERENCES users(id),
     label TEXT NOT NULL,
     state TEXT NOT NULL,
-    expires INTEGER NOT NULL,
-    created INTEGER NOT NULL
+    expires BIGINT NOT NULL,
+    created BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sandboxes_owner ON sandboxes(owner);
+CREATE INDEX sessions_expiry ON sessions(expires);
+CREATE INDEX sandboxes_expiry ON sandboxes(expires);

@@ -1,6 +1,5 @@
 use super::*;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
-use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
@@ -13,6 +12,7 @@ pub struct Credentials {
     code: String,
 }
 
+#[derive(sqlx::FromRow)]
 pub struct User {
     pub id: String,
     pub email: String,
@@ -31,24 +31,17 @@ fn session(headers: &HeaderMap) -> Option<String> {
     (raw.len() == 64 && raw.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash(raw))
 }
 
-pub fn user(app: &App, headers: &HeaderMap) -> Result<User> {
-    let unauthorized = Error(StatusCode::UNAUTHORIZED, "Sign in to continue");
-    Ok(app
-        .db()
-        .query_row(
-            "SELECT u.id, u.email, u.subscribed FROM users u JOIN sessions s ON u.id=s.user_id
-         WHERE s.hash=?1 AND s.expires>?2",
-            params![session(headers).ok_or(unauthorized)?, now()],
-            |row| {
-                Ok(User {
-                    id: row.get(0)?,
-                    email: row.get(1)?,
-                    subscribed: row.get(2)?,
-                })
-            },
-        )
-        .optional()?
-        .ok_or(Error(StatusCode::UNAUTHORIZED, "Sign in to continue"))?)
+pub async fn user(app: &App, headers: &HeaderMap) -> Result<User> {
+    let unauthorized = || Error(StatusCode::UNAUTHORIZED, "Sign in to continue");
+    sqlx::query_as(
+        "SELECT u.id, u.email, u.subscribed FROM users u JOIN sessions s ON u.id=s.user_id
+         WHERE s.hash=$1 AND s.expires>$2",
+    )
+    .bind(session(headers).ok_or_else(unauthorized)?)
+    .bind(now())
+    .fetch_optional(app.db())
+    .await?
+    .ok_or_else(unauthorized)
 }
 
 fn cookie(app: &App, value: &str, age: i64) -> String {
@@ -60,13 +53,19 @@ fn cookie(app: &App, value: &str, age: i64) -> String {
     format!("cloud_session={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
 }
 
-fn start_session(app: &App, id: &str) -> Result<Response> {
+async fn start_session<'db>(
+    app: &App,
+    id: &str,
+    db: impl sqlx::PgExecutor<'db>,
+) -> Result<Response> {
     const AGE: i64 = 86400;
     let raw = token();
-    app.db().execute(
-        "INSERT INTO sessions VALUES (?1,?2,?3)",
-        params![hash(&raw), id, now() + AGE],
-    )?;
+    sqlx::query("INSERT INTO sessions (hash,user_id,expires) VALUES ($1,$2,$3)")
+        .bind(hash(&raw))
+        .bind(id)
+        .bind(now() + AGE)
+        .execute(db)
+        .await?;
     Ok((
         [("set-cookie", cookie(app, &raw, AGE))],
         Json(json!({"ok":true})),
@@ -106,13 +105,15 @@ pub async fn register(State(app): State<App>, Json(input): Json<Credentials>) ->
     .map_err(|_| Error::unavailable("Password processing failed"))?;
     drop(permit);
     let id = token();
-    let inserted = app.db().execute(
-        "INSERT INTO users (id,email,password,subscribed) VALUES (?1,?2,?3,?4) ON CONFLICT(email) DO NOTHING",
-        params![id,email,password,app.0.demo])?;
-    if inserted == 0 {
+    let mut tx = app.db().begin().await?;
+    let inserted = sqlx::query("INSERT INTO users (id,email,password,subscribed) VALUES ($1,$2,$3,$4) ON CONFLICT(email) DO NOTHING")
+        .bind(&id).bind(email).bind(password).bind(app.0.demo).execute(&mut *tx).await?;
+    if inserted.rows_affected() == 0 {
         return Err(Error(StatusCode::CONFLICT, "Email is already registered"));
     }
-    start_session(&app, &id)
+    let response = start_session(&app, &id, &mut *tx).await?;
+    tx.commit().await?;
+    Ok(response)
 }
 
 pub async fn login(State(app): State<App>, Json(input): Json<Credentials>) -> Result<Response> {
@@ -121,14 +122,11 @@ pub async fn login(State(app): State<App>, Json(input): Json<Credentials>) -> Re
         return Err(denied());
     }
     let email = input.email.trim().to_ascii_lowercase();
-    let user: Option<(String, String)> = app
-        .db()
-        .query_row(
-            "SELECT id,password FROM users WHERE email=?1",
-            [&email],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
+    let user: Option<(String, String)> =
+        sqlx::query_as("SELECT id,password FROM users WHERE email=$1")
+            .bind(&email)
+            .fetch_optional(app.db())
+            .await?;
     let permit = PASSWORD_SLOTS
         .try_acquire()
         .map_err(|_| Error::unavailable("Try again shortly"))?;
@@ -155,13 +153,15 @@ pub async fn login(State(app): State<App>, Json(input): Json<Credentials>) -> Re
     .map_err(|_| Error::unavailable("Password processing failed"))?
     .ok_or_else(denied)?;
     drop(permit);
-    start_session(&app, &id)
+    start_session(&app, &id, app.db()).await
 }
 
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
     if let Some(hash) = session(&headers) {
-        app.db()
-            .execute("DELETE FROM sessions WHERE hash=?1", [hash])?;
+        sqlx::query("DELETE FROM sessions WHERE hash=$1")
+            .bind(hash)
+            .execute(app.db())
+            .await?;
     }
     Ok((
         [("set-cookie", cookie(&app, "", 0))],

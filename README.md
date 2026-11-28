@@ -1,15 +1,29 @@
 # OpenSandboxes
 
-A self-hosted sandbox platform with a Rust/Axum API, SQLite, and a TanStack Start dashboard. TanStack Start builds a static application shell that Axum serves on the same origin as the API. A separately installed NVIDIA OpenShell gateway runs sandbox workloads. Stripe Checkout and the customer portal handle subscription payments.
+A self-hosted sandbox platform with a Rust/Axum API, PostgreSQL, and a TanStack Start dashboard with TanStack Query. TanStack Start builds a static application shell that Axum serves on the same origin as the API. A separately installed NVIDIA OpenShell gateway runs sandbox workloads. Stripe Checkout and the customer portal handle subscription payments.
+
+See the [implementation plan](PLAN.md) and [changelog](CHANGELOG.md) for project status.
 
 | Directory | Contents |
 | --- | --- |
 | `apps/api` | Rust control plane, accounts, billing, and OpenShell lifecycle |
 | `apps/web` | TanStack Start dashboard |
 
+## Run the backend alone
+
+Install current stable Rust and start a local PostgreSQL instance. The repository includes a development database using Docker Compose.
+
+```sh
+docker compose up -d --wait db
+export DATABASE_URL=postgresql://opensandboxes:opensandboxes@127.0.0.1:5432/opensandboxes
+APP_SERVE_WEB=false cargo run --locked
+```
+
+From another terminal, run `curl -fsS http://127.0.0.1:3000/api/health`. The endpoint returns `{"status":"ok"}` when it can query the migrated PostgreSQL database. The API applies SQLx migrations from `apps/api/migrations` at startup.
+
 ## Run locally
 
-Install current stable Rust, a C compiler for bundled SQLite, and Node.js 22.12 or newer. From the repository root, run:
+Start PostgreSQL and export `DATABASE_URL` as shown above. Install Node.js 22.12 or newer and run these commands from the repository root.
 
 ```sh
 npm ci
@@ -17,16 +31,39 @@ npm run build
 cargo run --locked
 ```
 
-Open http://127.0.0.1:3000. Register with an email and a password of at least 12 characters. Launch a sandbox, select **Connect**, then run `pwd`, `ls`, or `whoami`. Demo mode stores accounts locally and simulates command output. It requires zero Stripe or OpenShell credentials.
+Open http://127.0.0.1:3000. Register with an email and a password of at least 12 characters. Launch a sandbox, select **Connect**, then run `pwd`, `ls`, or `whoami`. Demo mode stores accounts locally and simulates command output. It runs without Stripe or OpenShell credentials. Use a separate database for live mode.
 
 For frontend hot reload, run `APP_BIND=127.0.0.1:3001 cargo run --locked` in one terminal and `npm run dev` in another. Open the same browser URL. Vite proxies `/api` to Axum.
+
+## Verify and deliver a release
+
+Use the local development database or a disposable PostgreSQL instance. The SQLx test role needs permission to create temporary test databases.
+
+```sh
+cargo fmt --all --check
+cargo test --locked
+npm ci
+npm run format:check
+npm run build
+npm run typecheck
+cargo build --release --locked
+npm run test:startup
+npm run test:release
+npx playwright install chromium
+npm run test:e2e
+bash scripts/package-release.sh
+```
+
+Use `npm run format` to apply Prettier. The startup test verifies that the release binary serves the API by itself with PostgreSQL and exits with a clear error if `DATABASE_URL` is missing. The release check boots the full app, loads the dashboard shell, verifies its PostgreSQL-backed health response, and measures 100 sequential health requests after warmup. Its budgets are 15 MiB for the binary, 160 KiB for all gzipped frontend JavaScript, 10 seconds to readiness, and 100 ms for health-request p95. These timings measure the local control plane and database.
+
+[GitHub Actions](.github/workflows/ci.yml) runs the checks on pull requests, pushes to `main`, and version tags. A successful `v*` tag run publishes a Linux x86-64 bundle and SHA-256 checksum to GitHub Releases. For self-hosting, verify the checksum, extract the bundle, and run `./openshell-cloud` from its root with the service environment configured. Live sandbox execution uses the OpenShell CLI installed on the deployment host.
 
 ## Set up a live pilot
 
 1. Install a matching OpenShell CLI, gateway, and supervisor release with `sandbox create --detach` and `sandbox exec --no-login-shell`. Under the service account, register and select a dedicated gateway. Use a supported driver that enforces CPU and memory limits. Keep gateway credentials and the management endpoint private.
 2. Choose a digest-pinned image with `sleep` and `/bin/sh`. Supply a reviewed OpenShell policy file with restricted egress and filesystem access. Verify effective isolation on the gateway before inviting users. See the [OpenShell gateway guide](https://docs.nvidia.com/openshell/latest/sandboxes/manage-gateways) and [sandbox commands](https://docs.nvidia.com/openshell/latest/how-it-works/sandboxes/overview).
 3. Create a recurring Stripe price and enable the Customer Portal. Configure `/api/stripe/webhook` on your domain for `checkout.session.completed` and `customer.subscription.created`, `customer.subscription.updated`, and `customer.subscription.deleted`. Start with Stripe test credentials. The platform activates access when Stripe reports the configured price on an active or trialing subscription. See [Stripe Checkout subscriptions](https://docs.stripe.com/payments/checkout/build-subscriptions) and [Stripe webhooks](https://docs.stripe.com/webhooks).
-4. Supply the settings in [`.env.example`](.env.example) through the service environment. Set a random registration code of at least 24 characters. Build with `npm ci && npm run build && cargo build --release --locked`. Run `target/release/openshell-cloud` from the repository root behind an HTTPS reverse proxy and preserve the request Origin header. Protect the SQLite data directory, rate-limit registration and login at the proxy, and run one API instance against each database and dedicated gateway.
+4. Supply the settings in [`.env.example`](.env.example) through the service environment. Set a random registration code of at least 24 characters. Build with `npm ci && npm run build && cargo build --release --locked`. Run `target/release/openshell-cloud` from the repository root behind an HTTPS reverse proxy and preserve the request Origin header. Provide a PostgreSQL database for live mode. The startup role needs schema migration permissions. Back up the database, rate-limit registration and login at the proxy, and run one API instance against each database and dedicated gateway.
 5. Verify registration, Stripe test checkout, webhook delivery, launch, command execution, deletion, and subscription cancellation on your deployment.
 
 ## How customers connect

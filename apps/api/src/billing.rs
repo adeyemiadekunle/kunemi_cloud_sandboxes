@@ -1,6 +1,5 @@
 use super::*;
 use hmac::{Hmac, Mac};
-use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use sha2::Sha256;
 
@@ -104,12 +103,12 @@ fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
 pub async fn checkout(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
     let stripe = stripe(&app)?;
     let _guard = app.0.billing_lock.lock().await;
-    let user = auth::user(&app, &headers)?;
-    let (customer, session): (Option<String>, Option<String>) = app.db().query_row(
-        "SELECT stripe_customer,checkout FROM users WHERE id=?1",
-        [&user.id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let user = auth::user(&app, &headers).await?;
+    let (customer, session): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT stripe_customer,checkout FROM users WHERE id=$1")
+            .bind(&user.id)
+            .fetch_one(app.db())
+            .await?;
     let customer = match customer {
         Some(id) => id,
         None => {
@@ -121,10 +120,11 @@ pub async fn checkout(State(app): State<App>, headers: HeaderMap) -> Result<Json
                 )
                 .await?;
             let id = required(&result, "id")?.to_owned();
-            app.db().execute(
-                "UPDATE users SET stripe_customer=?1 WHERE id=?2",
-                params![id, user.id],
-            )?;
+            sqlx::query("UPDATE users SET stripe_customer=$1 WHERE id=$2")
+                .bind(&id)
+                .bind(&user.id)
+                .execute(app.db())
+                .await?;
             id
         }
     };
@@ -170,21 +170,22 @@ pub async fn checkout(State(app): State<App>, headers: HeaderMap) -> Result<Json
             Some(&key),
         )
         .await?;
-    app.db().execute(
-        "UPDATE users SET checkout=?1 WHERE id=?2",
-        params![required(&checkout, "id")?, user.id],
-    )?;
+    sqlx::query("UPDATE users SET checkout=$1 WHERE id=$2")
+        .bind(required(&checkout, "id")?)
+        .bind(&user.id)
+        .execute(app.db())
+        .await?;
     Ok(Json(json!({"url":required(&checkout,"url")?})))
 }
 
 pub async fn portal(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
-    let user = auth::user(&app, &headers)?;
+    let user = auth::user(&app, &headers).await?;
     let stripe = stripe(&app)?;
-    let customer: Option<String> = app.db().query_row(
-        "SELECT stripe_customer FROM users WHERE id=?1",
-        [&user.id],
-        |row| row.get(0),
-    )?;
+    let customer: Option<String> =
+        sqlx::query_scalar("SELECT stripe_customer FROM users WHERE id=$1")
+            .bind(&user.id)
+            .fetch_one(app.db())
+            .await?;
     let customer = customer.ok_or(Error(
         StatusCode::CONFLICT,
         "Start checkout to create a billing account",
@@ -232,10 +233,11 @@ async fn refresh(app: &App, stripe: &Stripe, customer: &str) -> Result<Subscript
             required(last, "id")?
         );
     }
-    app.db().execute(
-        "UPDATE users SET subscribed=?1 WHERE stripe_customer=?2",
-        params![subscribed, customer],
-    )?;
+    sqlx::query("UPDATE users SET subscribed=$1 WHERE stripe_customer=$2")
+        .bind(subscribed)
+        .bind(customer)
+        .execute(app.db())
+        .await?;
     Ok(SubscriptionStatus { managed })
 }
 
@@ -258,15 +260,11 @@ pub async fn webhook(
     if kind.starts_with("customer.subscription.") || kind == "checkout.session.completed" {
         if let Some(customer) = event["data"]["object"]["customer"].as_str() {
             let _guard = app.0.billing_lock.lock().await;
-            let exists = app
-                .db()
-                .query_row(
-                    "SELECT 1 FROM users WHERE stripe_customer=?1",
-                    [customer],
-                    |row| row.get::<_, i32>(0),
-                )
-                .optional()?
-                .is_some();
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE stripe_customer=$1)")
+                    .bind(customer)
+                    .fetch_one(app.db())
+                    .await?;
             if exists {
                 refresh(&app, stripe, customer).await?;
             }

@@ -1,6 +1,8 @@
 mod auth;
 mod billing;
 mod sandbox;
+#[cfg(test)]
+mod tests;
 
 use axum::{
     Json, Router,
@@ -10,11 +12,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use rusqlite::Connection;
 use serde_json::json;
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{
     env,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tower_http::services::ServeDir;
@@ -23,7 +25,7 @@ use tower_http::services::ServeDir;
 struct App(Arc<Config>);
 
 struct Config {
-    db: Mutex<Connection>,
+    db: PgPool,
     origin: String,
     demo: bool,
     invite: String,
@@ -36,8 +38,8 @@ struct Config {
 }
 
 impl App {
-    fn db(&self) -> MutexGuard<'_, Connection> {
-        self.0.db.lock().expect("database lock")
+    fn db(&self) -> &PgPool {
+        &self.0.db
     }
 }
 
@@ -60,8 +62,8 @@ impl IntoResponse for Error {
     }
 }
 
-impl From<rusqlite::Error> for Error {
-    fn from(error: rusqlite::Error) -> Self {
+impl From<sqlx::Error> for Error {
+    fn from(error: sqlx::Error) -> Self {
         eprintln!("Database error: {error}");
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -111,14 +113,56 @@ async fn api_guard(State(app): State<App>, request: Request, next: Next) -> Resp
 }
 
 async fn account(State(app): State<App>, headers: HeaderMap) -> Result<Json<serde_json::Value>> {
-    let user = auth::user(&app, &headers)?;
+    let user = auth::user(&app, &headers).await?;
     Ok(Json(
         json!({"email":user.email,"subscribed":user.subscribed,"demo":app.0.demo}),
     ))
 }
 
+async fn health(State(app): State<App>) -> Result<Json<serde_json::Value>> {
+    sqlx::query_scalar::<_, i32>("SELECT 1 FROM settings WHERE key = 'mode'")
+        .fetch_one(app.db())
+        .await
+        .map_err(|error| {
+            eprintln!("Database health check failed: {error}");
+            Error::unavailable("Control plane database unavailable")
+        })?;
+    Ok(Json(json!({"status":"ok"})))
+}
+
+fn api_router(app: App) -> Router {
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/account", get(account))
+        .route(
+            "/config",
+            get({
+                let app = app.clone();
+                move || async move { Json(json!({"demo":app.0.demo})) }
+            }),
+        )
+        .route("/register", post(auth::register))
+        .route("/login", post(auth::login))
+        .route("/logout", post(auth::logout))
+        .route("/billing/checkout", post(billing::checkout))
+        .route("/billing/portal", post(billing::portal))
+        .route("/stripe/webhook", post(billing::webhook))
+        .route("/sandboxes", get(sandbox::list).post(sandbox::create))
+        .route("/sandboxes/{id}", axum::routing::delete(sandbox::remove))
+        .route("/sandboxes/{id}/exec", post(sandbox::exec))
+        .fallback(|| async { Error(StatusCode::NOT_FOUND, "API route not found") })
+        .layer(middleware::from_fn_with_state(app.clone(), api_guard))
+        .with_state(app);
+    Router::new().nest("/api", api)
+}
+
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let serve_web = match setting("APP_SERVE_WEB", "true").as_str() {
+        "true" => true,
+        "false" => false,
+        _ => return Err("APP_SERVE_WEB must be true or false".into()),
+    };
     let demo = match setting("APP_MODE", "demo").as_str() {
         "demo" => true,
         "live" => false,
@@ -146,30 +190,25 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             "Live mode requires a registration code, policy file, and digest-pinned image.".into(),
         );
     }
-    let database = setting(
-        "APP_DATABASE",
-        if demo {
-            "data/demo.sqlite"
-        } else {
-            "data/live.sqlite"
-        },
-    );
-    if let Some(parent) = std::path::Path::new(&database)
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let db = Connection::open(database)?;
-    db.execute_batch(include_str!("schema.sql"))?;
-    let db_mode: String = db.query_row(
-        "INSERT INTO settings VALUES ('mode', ?1) ON CONFLICT(key) DO UPDATE SET value = value RETURNING value",
-        [if demo {"demo"} else {"live"}], |row| row.get(0))?;
+    let database = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+    let db = PgPoolOptions::new()
+        .max_connections(10)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&database)
+        .await?;
+    sqlx::migrate!().run(&db).await?;
+    sqlx::query("INSERT INTO settings (key,value) VALUES ('mode', $1) ON CONFLICT(key) DO NOTHING")
+        .bind(if demo { "demo" } else { "live" })
+        .execute(&db)
+        .await?;
+    let db_mode: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='mode'")
+        .fetch_one(&db)
+        .await?;
     if db_mode != if demo { "demo" } else { "live" } {
         return Err("Database belongs to another application mode".into());
     }
     let app = App(Arc::new(Config {
-        db: Mutex::new(db),
+        db,
         origin,
         demo,
         invite,
@@ -181,32 +220,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         sandbox_slots: tokio::sync::Semaphore::new(8),
     }));
     sandbox::start_cleanup(app.clone());
-    let api = Router::new()
-        .route("/account", get(account))
-        .route(
-            "/config",
-            get({
-                let app = app.clone();
-                move || async move { Json(json!({"demo":app.0.demo})) }
-            }),
-        )
-        .route("/register", post(auth::register))
-        .route("/login", post(auth::login))
-        .route("/logout", post(auth::logout))
-        .route("/billing/checkout", post(billing::checkout))
-        .route("/billing/portal", post(billing::portal))
-        .route("/stripe/webhook", post(billing::webhook))
-        .route("/sandboxes", get(sandbox::list).post(sandbox::create))
-        .route("/sandboxes/{id}", axum::routing::delete(sandbox::remove))
-        .route("/sandboxes/{id}/exec", post(sandbox::exec))
-        .fallback(|| async { Error(StatusCode::NOT_FOUND, "API route not found") })
-        .layer(middleware::from_fn_with_state(app.clone(), api_guard))
-        .with_state(app);
-    let frontend = setting("APP_WEB_DIR", "apps/web/dist/client");
-    let shell = format!("{frontend}/_shell.html");
-    let router = Router::new().nest("/api", api).fallback_service(
-        ServeDir::new(frontend).fallback(tower_http::services::ServeFile::new(shell)),
-    );
+    let mut router = api_router(app);
+    if serve_web {
+        let frontend = setting("APP_WEB_DIR", "apps/web/dist/client");
+        let shell = format!("{frontend}/_shell.html");
+        router = router.fallback_service(
+            ServeDir::new(frontend).fallback(tower_http::services::ServeFile::new(shell)),
+        );
+    }
     let listener = tokio::net::TcpListener::bind(setting("APP_BIND", "127.0.0.1:3000")).await?;
     println!("OpenShell Cloud listening on {}", listener.local_addr()?);
     axum::serve(listener, router).await?;

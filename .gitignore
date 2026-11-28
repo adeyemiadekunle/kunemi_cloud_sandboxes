@@ -5,3 +5,6 @@
 /apps/web/.tanstack
 /.env
 /data
+/playwright-report
+/test-results
+/release
