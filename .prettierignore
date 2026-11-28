@@ -1,0 +1,9 @@
+apps/web/src/routeTree.gen.ts
+apps/web/dist/
+apps/web/.tanstack/
+node_modules/
+target/
+playwright-report/
+test-results/
+release/
+package-lock.json

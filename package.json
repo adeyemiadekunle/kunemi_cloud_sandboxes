@@ -1,0 +1,24 @@
+{
+  "name": "kunemi_cloud_sandboxes",
+  "private": true,
+  "workspaces": [
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @kunemi_cloud_sandboxes/web",
+    "dev": "npm run dev -w @kunemi_cloud_sandboxes/web",
+    "typecheck": "tsc -p apps/web",
+    "format": "prettier --write apps/web tests/e2e scripts playwright.config.ts package.json .prettierrc.json .github/workflows compose.yaml",
+    "format:check": "prettier --check apps/web tests/e2e scripts playwright.config.ts package.json .prettierrc.json .github/workflows compose.yaml",
+    "test:e2e": "playwright test",
+    "test:release": "node scripts/check-release.mjs",
+    "test:startup": "node --test scripts/startup.test.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "prettier": "^3.10.1"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

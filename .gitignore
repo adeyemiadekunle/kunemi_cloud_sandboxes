@@ -1,0 +1,10 @@
+/target
+/node_modules
+/apps/web/node_modules
+/apps/web/dist
+/apps/web/.tanstack
+/.env
+/data
+/playwright-report
+/test-results
+/release

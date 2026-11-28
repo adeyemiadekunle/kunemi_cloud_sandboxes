@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: kunemi_cloud_sandboxes
+      POSTGRES_USER: kunemi_cloud_sandboxes
+      POSTGRES_PASSWORD: kunemi_cloud_sandboxes
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - kunemi_cloud_sandboxes-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U kunemi_cloud_sandboxes -d kunemi_cloud_sandboxes']
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  kunemi_cloud_sandboxes-postgres:

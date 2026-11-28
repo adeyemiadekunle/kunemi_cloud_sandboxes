@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: kunemi_cloud_sandboxes
+          POSTGRES_PASSWORD: kunemi_cloud_sandboxes
+          POSTGRES_DB: kunemi_cloud_sandboxes
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kunemi_cloud_sandboxes -d kunemi_cloud_sandboxes"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://kunemi_cloud_sandboxes:kunemi_cloud_sandboxes@127.0.0.1:5432/kunemi_cloud_sandboxes
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Check formatting
+        run: |
+          cargo fmt --all --check
+          npm run format:check
+      - name: Test the Rust API against PostgreSQL
+        run: cargo test --locked
+      - name: Build the frontend
+        run: |
+          npm run build
+          npm run typecheck
+      - name: Build the release binary
+        run: cargo build --release --locked
+      - name: Test API-only startup and missing database configuration
+        run: npm run test:startup
+      - name: Check the running release, artifact sizes, and speed
+        run: npm run test:release
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Test the customer flow in Chromium
+        run: npm run test:e2e
+      - name: Save browser reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+      - name: Package the verified Linux release
+        run: bash scripts/package-release.sh
+      - name: Upload verified build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kunemi_cloud_sandboxes-linux-x86_64
+          path: release/kunemi_cloud_sandboxes-linux-x86_64.tar.gz*
+          if-no-files-found: error
