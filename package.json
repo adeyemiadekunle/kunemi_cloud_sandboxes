@@ -1,0 +1,1 @@
+{"name":"openshell-cloud-monorepo","private":true,"workspaces":["apps/web"],"scripts":{"build":"npm run build -w @openshell-cloud/web","dev":"npm run dev -w @openshell-cloud/web"}}
