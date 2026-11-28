@@ -53,6 +53,7 @@ pub fn load_profiles(demo: bool) -> std::result::Result<Vec<Profile>, String> {
         ("codex", "Codex", "OPENSHELL_CODEX_IMAGE"),
         ("claude", "Claude Code", "OPENSHELL_CLAUDE_IMAGE"),
         ("opencode", "OpenCode", "OPENSHELL_OPENCODE_IMAGE"),
+        ("antigravity", "Antigravity", "OPENSHELL_ANTIGRAVITY_IMAGE"),
     ] {
         let image = if demo {
             None

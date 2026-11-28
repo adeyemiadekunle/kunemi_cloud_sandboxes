@@ -10,6 +10,7 @@ import {
   Braces,
   Code2,
   Layers3,
+  Orbit,
   Plus,
   Search,
   Sparkles,
@@ -34,6 +35,7 @@ const kits = {
   codex: { icon: Code2, description: 'Run OpenAI Codex in an isolated workspace.' },
   claude: { icon: Sparkles, description: 'Run Anthropic Claude Code in an isolated workspace.' },
   opencode: { icon: Braces, description: 'Run OpenCode with the model provider you configure.' },
+  antigravity: { icon: Orbit, description: 'Run Google Antigravity CLI (agy).' },
 }
 
 function kitInfo(id: string) {

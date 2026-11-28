@@ -288,7 +288,8 @@ async fn sandbox_profile_must_be_available_and_is_saved(db: PgPool) {
             {"id":"shell","label":"Shell"},
             {"id":"codex","label":"Codex"},
             {"id":"claude","label":"Claude Code"},
-            {"id":"opencode","label":"OpenCode"}
+            {"id":"opencode","label":"OpenCode"},
+            {"id":"antigravity","label":"Antigravity"}
         ])
     );
     let cookie = register(&api, "tester@example.com").await;
@@ -304,9 +305,9 @@ async fn sandbox_profile_must_be_available_and_is_saved(db: PgPool) {
     };
     let (status, _, _) = launch("unavailable").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _, created) = launch("opencode").await;
+    let (status, _, created) = launch("antigravity").await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    assert_eq!(created["profile"], "opencode");
+    assert_eq!(created["profile"], "antigravity");
     let (_, _, sandboxes) = call(
         &api,
         Method::GET,

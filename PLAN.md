@@ -5,7 +5,7 @@ Build a self-hosted platform for running coding agents in NVIDIA OpenShell sandb
 | Order | Milestone | Acceptance criteria |
 | --- | --- | --- |
 | 1 | Rust API and delivery foundation | Start Axum without a frontend build or vendor credentials. Migrate PostgreSQL on startup. Exercise session and sandbox authorization through HTTP tests. Verify formatting, builds, browser tests, release artifacts, and size and speed budgets before publishing a tagged release. |
-| 2 | Agent profiles and OpenShell lifecycle | Provision allowlisted, digest-pinned Shell, Codex, Claude Code, and OpenCode images. On a dedicated gateway verify run timers, stop/start workspace persistence, disappearance detection, and deletion. |
+| 2 | Agent profiles and OpenShell lifecycle | Provision allowlisted, digest-pinned Shell, Codex, Claude Code, OpenCode, and Antigravity images. On a dedicated gateway verify run timers, stop/start workspace persistence, disappearance detection, and deletion. |
 | 3 | Stripe subscriptions | Verify Checkout, portal, webhook delivery, entitlement updates, cancellation, and duplicate or out-of-order events using a Stripe test account and recurring test price. |
 | 4 | TanStack Start integration | Use TanStack Query for account data and sandbox polling. Verify the live billing and sandbox flows in the browser after the demo browser tests pass. |
 | 5 | Developer CLI and interactive sessions | Exercise sign-in, profile selection, launch, and terminal attach in CI. Verify reconnect with `tmux` on a live gateway, workspace delivery, and per-agent credential handling without exposing gateway credentials. |

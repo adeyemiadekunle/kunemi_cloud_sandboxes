@@ -11,6 +11,7 @@
 - Background OpenShell state reconciliation to surface stopped, missing, or unconfirmed runtimes in the dashboard and CLI.
 
 - OpenCode profile and a checksum-pinned OpenCode 2.4.2 image recipe for Linux x86-64.
+- Google Antigravity agent kit and CLI profile with a checksum-pinned `agy` 1.5.19 image recipe for Linux x86-64.
 
 - Rust `kunemi` CLI for sign-in, agent sandbox launch, terminal attach, and deletion. Interactive live sessions use OpenShell and reconnect through `tmux` when installed in the sandbox image.
 - CLI terminal smoke test in CI and client binary in the Linux release bundle.
