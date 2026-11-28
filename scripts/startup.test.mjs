@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { promisify } from 'node:util'
 
-const binary = process.env.RELEASE_BINARY ?? './target/release/openshell-cloud'
+const binary = process.env.RELEASE_BINARY ?? './target/release/kunemi_cloud_sandboxes'
 const env = {
   ...process.env,
   APP_MODE: 'demo',
@@ -29,7 +29,7 @@ test('API-only release starts and answers health checks with PostgreSQL', async 
 
   try {
     for await (const line of lines) {
-      const match = /^OpenShell Cloud listening on (127\.0\.0\.1:\d+)$/.exec(line)
+      const match = /^Kunemi Cloud Sandboxes listening on (127\.0\.0\.1:\d+)$/.exec(line)
       if (!match) continue
 
       const origin = `http://${match[1]}`

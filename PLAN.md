@@ -1,4 +1,4 @@
-# OpenSandboxes implementation plan
+# Kunemi Cloud Sandboxes implementation plan
 
 Build a self-hosted control plane for creating, connecting to, and billing for NVIDIA OpenShell sandboxes. The existing monorepo provides a Rust/Axum API and a TanStack Start dashboard. Use the demo to exercise API behavior while preparing the live integrations.
 

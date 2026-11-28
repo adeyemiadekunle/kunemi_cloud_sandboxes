@@ -17,13 +17,15 @@ You’ll need stable Rust, Node.js 22.12 or newer, and PostgreSQL. The following
 git clone https://github.com/adeyemiadekunle/kunemi_cloud_sandboxes.git
 cd kunemi_cloud_sandboxes
 docker compose up -d --wait db
-export DATABASE_URL=postgresql://opensandboxes:opensandboxes@127.0.0.1:5432/opensandboxes
+export DATABASE_URL=postgresql://kunemi_cloud_sandboxes:kunemi_cloud_sandboxes@127.0.0.1:5432/kunemi_cloud_sandboxes
 npm ci
 npm run build
 cargo run --locked
 ```
 
 Open [the local dashboard](http://127.0.0.1:3000), register with a password of at least 12 characters, and launch a sandbox. Select **Connect** and try `pwd`, `ls`, or `whoami`. Demo mode stores accounts in the development PostgreSQL database and simulates command output. It runs without Stripe or OpenShell credentials. Use a separate database for live mode.
+
+The renamed Compose configuration starts a fresh development database. To reuse an existing PostgreSQL database, point `DATABASE_URL` at it.
 
 ## Backend development
 
@@ -63,14 +65,14 @@ Use `npm run format` to apply Prettier. The startup test verifies that the relea
 
 The [release workflow](.github/workflows/release.yml) runs on `v*` tags. It calls CI for the tagged commit, checks the resulting bundle checksum, and publishes the verified Linux x86-64 bundle and checksum to GitHub Releases.
 
-To create the bundle locally after building and testing, run `bash scripts/package-release.sh`. For self-hosting, verify the checksum, extract the bundle, and run `./openshell-cloud` from its root with the service environment configured. Live sandbox execution uses the OpenShell CLI installed on the deployment host.
+To create the bundle locally after building and testing, run `bash scripts/package-release.sh`. For self-hosting, verify the checksum, extract the bundle, and run `./kunemi_cloud_sandboxes` from its root with the service environment configured. Live sandbox execution uses the OpenShell CLI installed on the deployment host.
 
 ## Set up a live pilot
 
 1. Install a matching OpenShell CLI, gateway, and supervisor release with `sandbox create --detach` and `sandbox exec --no-login-shell`. Under the service account, register and select a dedicated gateway. Use a supported driver that enforces CPU and memory limits. Keep gateway credentials and the management endpoint private.
 2. Choose a digest-pinned image with `sleep` and `/bin/sh`. Supply a reviewed OpenShell policy file with restricted egress and filesystem access. Verify effective isolation on the gateway before inviting users. See the [OpenShell gateway guide](https://docs.nvidia.com/openshell/latest/sandboxes/manage-gateways) and [sandbox commands](https://docs.nvidia.com/openshell/latest/how-it-works/sandboxes/overview).
 3. Create a recurring Stripe price and enable the Customer Portal. Configure `/api/stripe/webhook` on your domain for `checkout.session.completed` and `customer.subscription.created`, `customer.subscription.updated`, and `customer.subscription.deleted`. Start with Stripe test credentials. The platform activates access when Stripe reports the configured price on an active or trialing subscription. See [Stripe Checkout subscriptions](https://docs.stripe.com/payments/checkout/build-subscriptions) and [Stripe webhooks](https://docs.stripe.com/webhooks).
-4. Supply the settings in [`.env.example`](.env.example) through the service environment. Set a random registration code of at least 24 characters. Build with `npm ci && npm run build && cargo build --release --locked`. Run `target/release/openshell-cloud` from the repository root behind an HTTPS reverse proxy and preserve the request Origin header. Provide a PostgreSQL database for live mode. The startup role needs schema migration permissions. Back up the database, rate-limit registration and login at the proxy, and run one API instance against each database and dedicated gateway.
+4. Supply the settings in [`.env.example`](.env.example) through the service environment. Set a random registration code of at least 24 characters. Build with `npm ci && npm run build && cargo build --release --locked`. Run `target/release/kunemi_cloud_sandboxes` from the repository root behind an HTTPS reverse proxy and preserve the request Origin header. Provide a PostgreSQL database for live mode. The startup role needs schema migration permissions. Back up the database, rate-limit registration and login at the proxy, and run one API instance against each database and dedicated gateway.
 5. Verify registration, Stripe test checkout, webhook delivery, launch, command execution, deletion, and subscription cancellation on your deployment.
 
 ## How customers connect

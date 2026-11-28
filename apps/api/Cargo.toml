@@ -1,5 +1,5 @@
 [package]
-name = "openshell-cloud"
+name = "kunemi_cloud_sandboxes"
 version = "0.1.0"
 edition = "2024"
 

@@ -229,7 +229,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         );
     }
     let listener = tokio::net::TcpListener::bind(setting("APP_BIND", "127.0.0.1:3000")).await?;
-    println!("OpenShell Cloud listening on {}", listener.local_addr()?);
+    println!(
+        "Kunemi Cloud Sandboxes listening on {}",
+        listener.local_addr()?
+    );
     axum::serve(listener, router).await?;
     Ok(())
 }

@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { gzipSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const binary = process.env.RELEASE_BINARY ?? './target/release/openshell-cloud'
+const binary = process.env.RELEASE_BINARY ?? './target/release/kunemi_cloud_sandboxes'
 const web = process.env.APP_WEB_DIR ?? 'apps/web/dist/client'
 const port = Number(process.env.RELEASE_TEST_PORT ?? 3101)
 const origin = `http://127.0.0.1:${port}`
@@ -62,7 +62,7 @@ try {
   const startupMs = performance.now() - started
   const homepage = await request('/')
   assert.equal(homepage.status, 200)
-  assert.match(await homepage.text(), /<title>Sandbox Cloud<\/title>/)
+  assert.match(await homepage.text(), /<title>Kunemi Cloud<\/title>/)
 
   async function timedHealthCheck() {
     const began = performance.now()

@@ -5,6 +5,7 @@ test('a customer can register, launch, connect, delete and sign back in', async 
   const email = `e2e-${randomUUID()}@example.test`
   const password = 'e2e-test-password-123'
   await page.goto('/')
+  await expect(page).toHaveTitle('Kunemi Cloud')
   await page.getByRole('button', { name: 'New here? Create an account' }).click()
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(password)
@@ -30,7 +31,7 @@ test('a customer can register, launch, connect, delete and sign back in', async 
   await page.getByRole('button', { name: 'Delete Browser workspace' }).click()
   await expect(page.getByText('No sandboxes yet')).toBeVisible()
   await page.getByRole('button', { name: 'Sign out' }).click()
-  await expect(page.getByRole('heading', { name: 'Sign in to Sandbox Cloud' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Sign in to Kunemi Cloud' })).toBeVisible()
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()

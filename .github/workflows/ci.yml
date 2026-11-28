@@ -17,18 +17,18 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: opensandboxes
-          POSTGRES_PASSWORD: opensandboxes
-          POSTGRES_DB: opensandboxes
+          POSTGRES_USER: kunemi_cloud_sandboxes
+          POSTGRES_PASSWORD: kunemi_cloud_sandboxes
+          POSTGRES_DB: kunemi_cloud_sandboxes
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U opensandboxes -d opensandboxes"
+          --health-cmd "pg_isready -U kunemi_cloud_sandboxes -d kunemi_cloud_sandboxes"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://opensandboxes:opensandboxes@127.0.0.1:5432/opensandboxes
+      DATABASE_URL: postgresql://kunemi_cloud_sandboxes:kunemi_cloud_sandboxes@127.0.0.1:5432/kunemi_cloud_sandboxes
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
@@ -74,6 +74,6 @@ jobs:
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: opensandboxes-linux-x86_64
-          path: release/opensandboxes-linux-x86_64.tar.gz*
+          name: kunemi_cloud_sandboxes-linux-x86_64
+          path: release/kunemi_cloud_sandboxes-linux-x86_64.tar.gz*
           if-no-files-found: error

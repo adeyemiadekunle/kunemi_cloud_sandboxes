@@ -1,12 +1,12 @@
 {
-  "name": "openshell-cloud-monorepo",
+  "name": "kunemi_cloud_sandboxes",
   "private": true,
   "workspaces": [
     "apps/web"
   ],
   "scripts": {
-    "build": "npm run build -w @openshell-cloud/web",
-    "dev": "npm run dev -w @openshell-cloud/web",
+    "build": "npm run build -w @kunemi_cloud_sandboxes/web",
+    "dev": "npm run dev -w @kunemi_cloud_sandboxes/web",
     "typecheck": "tsc -p apps/web",
     "format": "prettier --write apps/web tests/e2e scripts playwright.config.ts package.json .prettierrc.json .github/workflows compose.yaml",
     "format:check": "prettier --check apps/web tests/e2e scripts playwright.config.ts package.json .prettierrc.json .github/workflows compose.yaml",

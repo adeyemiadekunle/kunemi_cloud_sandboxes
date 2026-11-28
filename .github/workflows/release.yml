@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: opensandboxes-linux-x86_64
+          name: kunemi_cloud_sandboxes-linux-x86_64
           path: release
       - name: Publish the verified bundle to GitHub Releases
         env:
@@ -28,9 +28,10 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           cd release
-          sha256sum --check opensandboxes-linux-x86_64.tar.gz.sha256
+          sha256sum --check kunemi_cloud_sandboxes-linux-x86_64.tar.gz.sha256
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" opensandboxes-linux-x86_64.tar.gz*
+            gh release upload "$RELEASE_TAG" kunemi_cloud_sandboxes-linux-x86_64.tar.gz*
           else
-            gh release create "$RELEASE_TAG" --verify-tag --generate-notes opensandboxes-linux-x86_64.tar.gz*
+            gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
+              --title "Kunemi Cloud Sandboxes $RELEASE_TAG" kunemi_cloud_sandboxes-linux-x86_64.tar.gz*
           fi

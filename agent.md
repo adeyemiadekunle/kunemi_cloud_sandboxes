@@ -1,4 +1,4 @@
-# OpenSandboxes agent guidance
+# Kunemi Cloud Sandboxes agent guidance
 
 - Follow the milestone order in [PLAN.md](PLAN.md). Start with the Rust control plane in `apps/api`. The TanStack Start dashboard lives in `apps/web`.
 - Run commands from the repository root. Use `cargo fmt --all --check` and `cargo test --locked` with a disposable PostgreSQL test connection. Run `npm run format:check`, `npm run build`, `npm run typecheck`, and `npm run test:e2e` for dashboard changes.

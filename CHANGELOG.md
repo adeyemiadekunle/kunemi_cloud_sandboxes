@@ -14,6 +14,7 @@
 
 ### Changed
 
+- Renamed the project, executable, dashboard, and release artifacts to Kunemi Cloud Sandboxes. Local Docker Compose uses a new PostgreSQL volume and development database.
 - Separated pull request and main-branch CI from tag-triggered release publishing. Releases reuse the same verification workflow.
 - Replaced SQLite with PostgreSQL and versioned SQLx migrations. The API requires `DATABASE_URL`.
 - Added TanStack Query for frontend API data and Prettier for web and workflow formatting.

@@ -123,7 +123,7 @@ function Dashboard() {
           <p>On-demand compute powered by NVIDIA OpenShell.</p>
         </div>
         <section className="panel auth-panel">
-          <h1>{register ? 'Create your account' : 'Sign in to Sandbox Cloud'}</h1>
+          <h1>{register ? 'Create your account' : 'Sign in to Kunemi Cloud'}</h1>
           {demo && (
             <p className="notice">
               Demo mode uses simulated sandboxes. You can create an account and try the console
@@ -497,7 +497,7 @@ function Dashboard() {
                 directories for one command.
               </p>
               <button className="primary" onClick={() => changeTab('sandboxes')}>
-                Open sandboxes <ArrowUpRight size={16} />
+                View sandboxes <ArrowUpRight size={16} />
               </button>
             </section>
           </>
@@ -513,7 +513,7 @@ function Brand() {
       <span>
         <SquareTerminal size={21} />
       </span>
-      Sandbox Cloud
+      Kunemi Cloud
     </div>
   )
 }

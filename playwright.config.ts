@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test'
 
 const origin = 'http://127.0.0.1:3100'
-const binary = process.env.RELEASE_BINARY ?? './target/release/openshell-cloud'
+const binary = process.env.RELEASE_BINARY ?? './target/release/kunemi_cloud_sandboxes'
 
 export default defineConfig({
   testDir: './tests/e2e',
