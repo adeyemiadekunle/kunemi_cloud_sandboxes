@@ -1,5 +1,6 @@
 [workspace]
-members = ["apps/api"]
+members = ["apps/api", "apps/cli"]
+default-members = ["apps/api"]
 resolver = "3"
 
 [profile.release]

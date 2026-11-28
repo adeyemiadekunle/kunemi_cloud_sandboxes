@@ -12,7 +12,8 @@
     "format:check": "prettier --check apps/web tests/e2e scripts playwright.config.ts package.json .prettierrc.json .github/workflows compose.yaml",
     "test:e2e": "playwright test",
     "test:release": "node scripts/check-release.mjs",
-    "test:startup": "node --test scripts/startup.test.mjs"
+    "test:startup": "node --test scripts/startup.test.mjs",
+    "test:cli": "python3 scripts/test-cli.py"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

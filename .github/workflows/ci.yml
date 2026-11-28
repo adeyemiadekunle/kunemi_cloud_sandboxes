@@ -45,17 +45,19 @@ jobs:
           cargo fmt --all --check
           npm run format:check
       - name: Test the Rust API against PostgreSQL
-        run: cargo test --locked
+        run: cargo test --workspace --locked
       - name: Build the frontend
         run: |
           npm run build
           npm run typecheck
-      - name: Build the release binary
-        run: cargo build --release --locked
+      - name: Build the server and CLI
+        run: cargo build --workspace --release --locked
       - name: Test API-only startup and missing database configuration
         run: npm run test:startup
       - name: Check the running release, artifact sizes, and speed
         run: npm run test:release
+      - name: Test the CLI and interactive terminal
+        run: npm run test:cli
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Test the customer flow in Chromium

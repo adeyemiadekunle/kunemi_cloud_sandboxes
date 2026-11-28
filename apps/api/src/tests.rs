@@ -23,7 +23,8 @@ async fn demo(db: PgPool) -> (App, Router) {
         billing_lock: tokio::sync::Mutex::new(()),
         sandbox_slots: tokio::sync::Semaphore::new(8),
         policy: String::new(),
-        image: String::new(),
+        retain_workspace: true,
+        profiles: sandbox::load_profiles(true).unwrap(),
         cli: String::new(),
     }));
     (app.clone(), api_router(app))
@@ -263,4 +264,164 @@ async fn simultaneous_launches_respect_account_capacity(db: PgPool) {
             StatusCode::CONFLICT
         ]
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sandbox_profile_must_be_available_and_is_saved(db: PgPool) {
+    let (_, api) = demo(db).await;
+    let (_, _, config) = call(&api, Method::GET, "/api/config", None, None, Null).await;
+    assert_eq!(
+        config["sandbox_limits"],
+        json!({
+            "vcpus": 1,
+            "memory_mib": 512,
+            "active_per_account": 2,
+            "stored_per_account": 10,
+            "min_ttl_hours": 1,
+            "max_ttl_hours": 24,
+            "default_ttl_hours": 1
+        })
+    );
+    assert_eq!(
+        config["profiles"],
+        json!([
+            {"id":"shell","label":"Shell"},
+            {"id":"codex","label":"Codex"},
+            {"id":"claude","label":"Claude Code"},
+            {"id":"opencode","label":"OpenCode"}
+        ])
+    );
+    let cookie = register(&api, "tester@example.com").await;
+    let launch = |profile: &'static str| {
+        call(
+            &api,
+            Method::POST,
+            "/api/sandboxes",
+            Some(&cookie),
+            Some(ORIGIN),
+            json!({"label":"Agent sandbox","profile":profile}),
+        )
+    };
+    let (status, _, _) = launch("unavailable").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, created) = launch("opencode").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(created["profile"], "opencode");
+    let (_, _, sandboxes) = call(
+        &api,
+        Method::GET,
+        "/api/sandboxes",
+        Some(&cookie),
+        None,
+        Null,
+    )
+    .await;
+    assert_eq!(sandboxes, json!([created]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stopping_frees_compute_and_start_preserves_the_id_and_timer(db: PgPool) {
+    let (app, api) = demo(db).await;
+    let cookie = register(&api, "owner@example.com").await;
+    let launch = |label: &'static str, hours| {
+        call(
+            &api,
+            Method::POST,
+            "/api/sandboxes",
+            Some(&cookie),
+            Some(ORIGIN),
+            json!({"label":label,"ttl_hours":hours}),
+        )
+    };
+    assert_eq!(launch("bad", 0).await.0, StatusCode::BAD_REQUEST);
+    let (_, _, sandbox) = launch("saved", 2).await;
+    assert_eq!(sandbox["ttl_seconds"], 7200);
+    assert_eq!(sandbox["on_timeout"], "stop");
+    let id = sandbox["id"].as_str().unwrap();
+    let stop = format!("/api/sandboxes/{id}/stop");
+    let start = format!("/api/sandboxes/{id}/start");
+    for _ in 0..2 {
+        assert_eq!(
+            call(&api, Method::POST, &stop, Some(&cookie), Some(ORIGIN), Null)
+                .await
+                .0,
+            StatusCode::ACCEPTED
+        );
+    }
+    let exec = format!("/api/sandboxes/{id}/exec");
+    assert_eq!(
+        call(
+            &api,
+            Method::POST,
+            &exec,
+            Some(&cookie),
+            Some(ORIGIN),
+            json!({"command":"pwd"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (_, _, first) = launch("active one", 1).await;
+    assert_eq!(launch("active two", 1).await.0, StatusCode::ACCEPTED);
+    assert_eq!(
+        call(
+            &api,
+            Method::POST,
+            &start,
+            Some(&cookie),
+            Some(ORIGIN),
+            Null
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let other_stop = format!("/api/sandboxes/{}/stop", first["id"].as_str().unwrap());
+    call(
+        &api,
+        Method::POST,
+        &other_stop,
+        Some(&cookie),
+        Some(ORIGIN),
+        Null,
+    )
+    .await;
+    sqlx::query("UPDATE sandboxes SET expires=0 WHERE id=$1")
+        .bind(id)
+        .execute(app.db())
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            call(
+                &api,
+                Method::POST,
+                &start,
+                Some(&cookie),
+                Some(ORIGIN),
+                Null
+            )
+            .await
+            .0,
+            StatusCode::ACCEPTED
+        );
+    }
+    let (_, _, list) = call(
+        &api,
+        Method::GET,
+        "/api/sandboxes",
+        Some(&cookie),
+        None,
+        Null,
+    )
+    .await;
+    let resumed = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    assert_eq!(resumed["state"], "ready");
+    assert!(resumed["expires"].as_i64().unwrap() >= now() + 7197);
 }

@@ -6,4 +6,5 @@
 - Keep sandbox ownership and subscription authorization in the Rust API. Keep gateway credentials, Stripe secrets, PostgreSQL credentials, and database backups out of source control.
 - Use TanStack Query for data fetched from the Rust API. Run `npm run test:release` against a release build to verify startup, artifact sizes, and latency before changing a budget.
 - Run `npm run test:startup` after changes to API startup or database configuration.
+- Run `npm run test:cli` after changes to the Rust CLI or terminal WebSocket. Build both binaries first with `cargo build --workspace --release --locked`.
 - Use a dedicated OpenShell gateway and Stripe test credentials to verify live integrations. Record user-visible changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).

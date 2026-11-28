@@ -5,21 +5,110 @@ use tokio::{
     process::Command,
 };
 
+const SHELL: &str = "shell";
+const SANDBOX_COLUMNS: &str = "id,label,state,expires,profile,ttl_seconds,on_timeout";
+const RUNTIME_DEADLINE_GRACE: i64 = 300;
+const GLOBAL_ACTIVE_LIMIT: i64 = 32;
+const GLOBAL_STORED_LIMIT: i64 = 128;
+
+#[derive(Serialize)]
+struct SandboxLimits {
+    vcpus: u8,
+    memory_mib: u16,
+    active_per_account: i64,
+    stored_per_account: i64,
+    min_ttl_hours: u8,
+    max_ttl_hours: u8,
+    default_ttl_hours: u8,
+}
+
+const LIMITS: SandboxLimits = SandboxLimits {
+    vcpus: 1,
+    memory_mib: 512,
+    active_per_account: 2,
+    stored_per_account: 10,
+    min_ttl_hours: 1,
+    max_ttl_hours: 24,
+    default_ttl_hours: 1,
+};
+pub(crate) const PRIVATE_ENV: &[&str] = &[
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "REGISTRATION_CODE",
+    "DATABASE_URL",
+];
+
+#[derive(Serialize)]
+pub struct Profile {
+    id: &'static str,
+    label: &'static str,
+    #[serde(skip)]
+    image: Option<String>,
+}
+
+pub fn load_profiles(demo: bool) -> std::result::Result<Vec<Profile>, String> {
+    let mut profiles = Vec::new();
+    for (id, label, variable) in [
+        (SHELL, "Shell", "OPENSHELL_IMAGE"),
+        ("codex", "Codex", "OPENSHELL_CODEX_IMAGE"),
+        ("claude", "Claude Code", "OPENSHELL_CLAUDE_IMAGE"),
+        ("opencode", "OpenCode", "OPENSHELL_OPENCODE_IMAGE"),
+    ] {
+        let image = if demo {
+            None
+        } else {
+            let image = setting(variable, "");
+            if image.is_empty() && id != SHELL {
+                continue;
+            }
+            let pinned = image.split_once("@sha256:").is_some_and(|(name, digest)| {
+                !name.is_empty()
+                    && !name.starts_with('-')
+                    && !name.contains(char::is_whitespace)
+                    && digest.len() == 64
+                    && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+            if !pinned {
+                return Err(format!(
+                    "{variable} must contain a digest-pinned image reference"
+                ));
+            }
+            Some(image)
+        };
+        profiles.push(Profile { id, label, image });
+    }
+    Ok(profiles)
+}
+
+pub async fn config(State(app): State<App>) -> Json<serde_json::Value> {
+    Json(json!({
+        "demo": app.0.demo,
+        "profiles": app.0.profiles,
+        "can_stop": app.0.retain_workspace,
+        "sandbox_limits": LIMITS,
+    }))
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Sandbox {
     id: String,
     label: String,
     state: String,
-    expires: i64,
+    pub(crate) expires: i64,
+    profile: String,
+    ttl_seconds: i64,
+    on_timeout: String,
 }
 
 async fn owned(app: &App, user: &auth::User, id: &str) -> Result<Sandbox> {
-    sqlx::query_as("SELECT id,label,state,expires FROM sandboxes WHERE id=$1 AND owner=$2")
-        .bind(id)
-        .bind(&user.id)
-        .fetch_optional(app.db())
-        .await?
-        .ok_or(Error(StatusCode::NOT_FOUND, "Sandbox not found"))
+    sqlx::query_as(&format!(
+        "SELECT {SANDBOX_COLUMNS} FROM sandboxes WHERE id=$1 AND owner=$2"
+    ))
+    .bind(id)
+    .bind(&user.id)
+    .fetch_optional(app.db())
+    .await?
+    .ok_or(Error(StatusCode::NOT_FOUND, "Sandbox not found"))
 }
 
 fn entitlement(user: &auth::User) -> Result<()> {
@@ -34,9 +123,9 @@ fn entitlement(user: &auth::User) -> Result<()> {
 
 pub async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<Sandbox>>> {
     let user = auth::user(&app, &headers).await?;
-    let records = sqlx::query_as(
-        "SELECT id,label,state,expires FROM sandboxes WHERE owner=$1 ORDER BY created DESC",
-    )
+    let records = sqlx::query_as(&format!(
+        "SELECT {SANDBOX_COLUMNS} FROM sandboxes WHERE owner=$1 ORDER BY created DESC"
+    ))
     .bind(user.id)
     .fetch_all(app.db())
     .await?;
@@ -46,6 +135,48 @@ pub async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec
 #[derive(Deserialize)]
 pub struct Create {
     label: String,
+    profile: Option<String>,
+    ttl_hours: Option<u8>,
+    on_timeout: Option<TimeoutAction>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TimeoutAction {
+    Stop,
+    Delete,
+}
+
+async fn lock_capacity(tx: &mut sqlx::PgTransaction<'_>) -> Result<()> {
+    sqlx::query("SELECT key FROM settings WHERE key='mode' FOR UPDATE")
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn claim_capacity(tx: &mut sqlx::PgTransaction<'_>, owner: &str, new: bool) -> Result<()> {
+    let (running, active, owned, stored): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE owner=$1 AND state NOT IN ('stopped','missing')),
+                count(*) FILTER (WHERE state NOT IN ('stopped','missing')),
+                count(*) FILTER (WHERE owner=$1), count(*)
+         FROM sandboxes",
+    )
+    .bind(owner)
+    .fetch_one(&mut **tx)
+    .await?;
+    if new && (owned >= LIMITS.stored_per_account || stored >= GLOBAL_STORED_LIMIT) {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Saved sandbox capacity reached. Delete a sandbox to continue.",
+        ));
+    }
+    if running >= LIMITS.active_per_account || active >= GLOBAL_ACTIVE_LIMIT {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Running sandbox capacity reached. Stop or delete a sandbox to continue.",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn create(
@@ -55,40 +186,62 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<Sandbox>)> {
     let user = auth::user(&app, &headers).await?;
     entitlement(&user)?;
+    let requested = input.profile.as_deref().unwrap_or(SHELL);
+    let profile = app
+        .0
+        .profiles
+        .iter()
+        .find(|profile| profile.id == requested)
+        .ok_or(Error::invalid("Sandbox profile is unavailable"))?;
     let label = input.label.trim();
     if label.is_empty() || label.chars().count() > 40 || label.chars().any(char::is_control) {
         return Err(Error::invalid(
             "Use a sandbox name between 1 and 40 characters",
         ));
     }
+    let hours = input.ttl_hours.unwrap_or(LIMITS.default_ttl_hours);
+    if !(LIMITS.min_ttl_hours..=LIMITS.max_ttl_hours).contains(&hours) {
+        return Err(Error::invalid("Run duration is outside the allowed range"));
+    }
+    let on_timeout = match input.on_timeout {
+        Some(TimeoutAction::Stop) if !app.0.retain_workspace => {
+            return Err(Error::invalid(
+                "This gateway has no verified workspace retention",
+            ));
+        }
+        Some(TimeoutAction::Delete) => "delete",
+        _ if app.0.retain_workspace => "stop",
+        _ => "delete",
+    };
     let id = format!("cloud-{}", &token()[..24]);
-    let expires = now() + 3600;
+    let timestamp = now();
+    let ttl_seconds = i64::from(hours) * 3600;
+    let expires = if app.0.demo {
+        timestamp + ttl_seconds
+    } else {
+        0
+    };
     let state = if app.0.demo { "ready" } else { "queued" };
     let mut tx = app.db().begin().await?;
-    // Serialize capacity claims across database connections before counting active rows.
-    sqlx::query("SELECT key FROM settings WHERE key='mode' FOR UPDATE")
-        .fetch_one(&mut *tx)
-        .await?;
-    let added = sqlx::query(
-        "INSERT INTO sandboxes (id,owner,label,state,expires,created) SELECT $1,$2,$3,$4,$5,$6
-         WHERE (SELECT count(*) FROM sandboxes WHERE owner=$2)<2
-         AND (SELECT count(*) FROM sandboxes)<32",
+    lock_capacity(&mut tx).await?;
+    claim_capacity(&mut tx, &user.id, true).await?;
+    sqlx::query(
+        "INSERT INTO sandboxes (id,owner,label,state,expires,created,profile,image_ref,ttl_seconds,on_timeout)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
     )
     .bind(&id)
     .bind(&user.id)
     .bind(label)
     .bind(state)
     .bind(expires)
-    .bind(now())
+    .bind(timestamp)
+    .bind(profile.id)
+    .bind(profile.image.as_deref())
+    .bind(ttl_seconds)
+    .bind(on_timeout)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    if added.rows_affected() == 0 {
-        return Err(Error(
-            StatusCode::CONFLICT,
-            "Sandbox capacity reached. Delete a sandbox or try again later.",
-        ));
-    }
     Ok((
         StatusCode::ACCEPTED,
         Json(Sandbox {
@@ -96,6 +249,9 @@ pub async fn create(
             label: label.into(),
             state: state.into(),
             expires,
+            profile: profile.id.into(),
+            ttl_seconds,
+            on_timeout: on_timeout.into(),
         }),
     ))
 }
@@ -113,12 +269,98 @@ pub async fn remove(
             .execute(app.db())
             .await?;
     } else if sandbox.state != "deleting" {
-        sqlx::query("UPDATE sandboxes SET state='deleting' WHERE id=$1")
-            .bind(&id)
-            .execute(app.db())
-            .await?;
+        sqlx::query(
+            "UPDATE sandboxes SET state='deleting',retry_at=0 WHERE id=$1 AND state!='deleting'",
+        )
+        .bind(&id)
+        .execute(app.db())
+        .await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn stop(
+    State(app): State<App>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<StatusCode> {
+    let user = auth::user(&app, &headers).await?;
+    let sandbox = owned(&app, &user, &id).await?;
+    if !app.0.retain_workspace {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Stop is unavailable on this gateway",
+        ));
+    }
+    if matches!(sandbox.state.as_str(), "stopped" | "stopping") {
+        return Ok(StatusCode::ACCEPTED);
+    }
+    let changed = sqlx::query(
+        "UPDATE sandboxes SET state=$2,retry_at=0,
+                     expires=CASE WHEN $2='stopped' THEN 0 ELSE expires END
+                     WHERE id=$1 AND state='ready'",
+    )
+    .bind(&id)
+    .bind(if app.0.demo { "stopped" } else { "stopping" })
+    .execute(app.db())
+    .await?
+    .rows_affected();
+    if changed == 0
+        && !matches!(
+            owned(&app, &user, &id).await?.state.as_str(),
+            "stopped" | "stopping"
+        )
+    {
+        return Err(Error(StatusCode::CONFLICT, "Sandbox is not ready to stop"));
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+pub async fn start(
+    State(app): State<App>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<StatusCode> {
+    let user = auth::user(&app, &headers).await?;
+    let mut tx = app.db().begin().await?;
+    // Serialize resume and create operations before checking the current sandbox state.
+    sqlx::query("SELECT key FROM settings WHERE key='mode' FOR UPDATE")
+        .fetch_one(&mut *tx)
+        .await?;
+    let sandbox: Sandbox = sqlx::query_as(&format!(
+        "SELECT {SANDBOX_COLUMNS} FROM sandboxes WHERE id=$1 AND owner=$2"
+    ))
+    .bind(&id)
+    .bind(&user.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Error(StatusCode::NOT_FOUND, "Sandbox not found"))?;
+    entitlement(&user)?;
+    if sandbox.state == "starting" || sandbox.state == "ready" && sandbox.expires > now() {
+        return Ok(StatusCode::ACCEPTED);
+    }
+    if !app.0.retain_workspace || sandbox.state != "stopped" {
+        return Err(Error(StatusCode::CONFLICT, "Sandbox is not ready to start"));
+    }
+    claim_capacity(&mut tx, &user.id, false).await?;
+    let changed = sqlx::query(
+        "UPDATE sandboxes SET state=$2,expires=$3,retry_at=0 WHERE id=$1 AND state='stopped'",
+    )
+    .bind(&id)
+    .bind(if app.0.demo { "ready" } else { "starting" })
+    .bind(if app.0.demo {
+        now() + sandbox.ttl_seconds
+    } else {
+        0
+    })
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return Err(Error(StatusCode::CONFLICT, "Sandbox is not ready to start"));
+    }
+    tx.commit().await?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[derive(Deserialize)]
@@ -156,16 +398,16 @@ async fn bounded(mut stream: impl AsyncRead + Unpin) -> std::io::Result<String> 
 
 async fn run(app: &App, args: &[&str], timeout: u64) -> Result<Output> {
     use std::process::Stdio;
-    let mut child = Command::new(&app.0.cli)
+    let mut command = Command::new(&app.0.cli);
+    for key in PRIVATE_ENV {
+        command.env_remove(key);
+    }
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .env_remove("STRIPE_SECRET_KEY")
-        .env_remove("STRIPE_WEBHOOK_SECRET")
-        .env_remove("REGISTRATION_CODE")
-        .env_remove("DATABASE_URL")
         .spawn()
         .map_err(|err| {
             eprintln!("OpenShell CLI failed to start: {err}");
@@ -186,18 +428,33 @@ async fn run(app: &App, args: &[&str], timeout: u64) -> Result<Output> {
     })
 }
 
+pub(crate) async fn ready(app: &App, headers: &HeaderMap, id: &str) -> Result<Sandbox> {
+    let user = auth::user(app, headers).await?;
+    let sandbox = owned(app, &user, id).await?;
+    entitlement(&user)?;
+    if sandbox.state != "ready" || sandbox.expires <= now() {
+        return Err(Error(StatusCode::CONFLICT, "Sandbox is unavailable"));
+    }
+    Ok(sandbox)
+}
+
+pub(crate) fn demo_output(command: &str) -> &'static str {
+    match command {
+        "pwd" => "/sandbox",
+        "whoami" => "sandbox",
+        "ls" | "ls -la" => "workspace",
+        "uname -a" => "Linux openshell-demo [simulated]",
+        _ => "Demo commands: pwd, whoami, ls, uname -a",
+    }
+}
+
 pub async fn exec(
     State(app): State<App>,
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(input): Json<Execution>,
 ) -> Result<Json<serde_json::Value>> {
-    let user = auth::user(&app, &headers).await?;
-    let sandbox = owned(&app, &user, &id).await?;
-    entitlement(&user)?;
-    if sandbox.state != "ready" || sandbox.expires <= now() {
-        return Err(Error(StatusCode::CONFLICT, "Sandbox is unavailable"));
-    }
+    let sandbox = ready(&app, &headers, &id).await?;
     let command = input.command.trim();
     if command.is_empty() || command.len() > 4096 || command.contains('\0') {
         return Err(Error::invalid("Enter a command up to 4096 bytes"));
@@ -208,15 +465,8 @@ pub async fn exec(
         .try_acquire()
         .map_err(|_| Error::unavailable("Command capacity reached"))?;
     if app.0.demo {
-        let stdout = match command {
-            "pwd" => "/sandbox".into(),
-            "whoami" => "sandbox".into(),
-            "ls" | "ls -la" => "workspace".into(),
-            "uname -a" => "Linux openshell-demo [simulated]".into(),
-            _ => "Demo commands: pwd, whoami, ls, uname -a".into(),
-        };
         return Ok(Json(json!(Output {
-            stdout,
+            stdout: demo_output(command).into(),
             stderr: String::new(),
             exit_code: Some(0)
         })));
@@ -243,7 +493,15 @@ pub async fn exec(
     Ok(Json(json!(output)))
 }
 
-async fn pending(app: &App) -> Result<Option<(String, String)>> {
+#[derive(sqlx::FromRow)]
+struct PendingSandbox {
+    id: String,
+    state: String,
+    image_ref: Option<String>,
+    ttl_seconds: i64,
+}
+
+async fn pending(app: &App) -> Result<Option<PendingSandbox>> {
     let db = app.db();
     let timestamp = now();
     sqlx::query("DELETE FROM sessions WHERE expires<=$1")
@@ -251,25 +509,134 @@ async fn pending(app: &App) -> Result<Option<(String, String)>> {
         .execute(db)
         .await?;
     if app.0.demo {
-        sqlx::query("DELETE FROM sandboxes WHERE expires<=$1")
-            .bind(timestamp)
-            .execute(db)
-            .await?;
+        sqlx::query("DELETE FROM sandboxes WHERE expires>0 AND expires<=$1 AND state='ready' AND on_timeout='delete'")
+            .bind(timestamp).execute(db).await?;
+        sqlx::query("UPDATE sandboxes SET state='stopped',expires=0 WHERE expires>0 AND expires<=$1 AND state='ready'")
+            .bind(timestamp).execute(db).await?;
         return Ok(None);
     }
-    sqlx::query("UPDATE sandboxes SET state='deleting' WHERE expires<=$1 AND state!='deleting'")
-        .bind(timestamp)
-        .execute(db)
-        .await?;
-    Ok(sqlx::query_as("SELECT id,state FROM sandboxes WHERE state IN ('queued','deleting') ORDER BY CASE state WHEN 'queued' THEN 0 ELSE 1 END, created LIMIT 1")
-        .fetch_optional(db).await?)
+    sqlx::query(
+        "UPDATE sandboxes SET state=CASE WHEN on_timeout='stop' THEN 'stopping' ELSE 'deleting' END,
+             retry_at=0
+         WHERE expires>0 AND expires<=$1
+           AND (state IN ('ready','unknown') OR state='error' AND on_timeout='delete')"
+    ).bind(timestamp).execute(db).await?;
+    Ok(sqlx::query_as(
+        "SELECT id,state,image_ref,ttl_seconds FROM sandboxes
+         WHERE state IN ('queued','stopping','starting','deleting') AND retry_at<=$1
+         ORDER BY retry_at,created LIMIT 1",
+    )
+    .bind(timestamp)
+    .fetch_optional(db)
+    .await?)
+}
+
+fn runtime_phase(output: &Output) -> &'static str {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&output.stdout) else {
+        return "unknown";
+    };
+    let phase = value
+        .pointer("/status/phase")
+        .or_else(|| value.get("phase"));
+    if let Some(number) = phase.and_then(serde_json::Value::as_i64) {
+        return match number {
+            2 => "ready",
+            7 => "stopped",
+            3 | 9 => "error",
+            _ => "unknown",
+        };
+    }
+    match phase
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .trim_start_matches("sandbox_phase_")
+    {
+        "ready" => "ready",
+        "stopped" => "stopped",
+        "error" | "completed" => "error",
+        _ => "unknown",
+    }
+}
+
+fn runtime_missing(output: &Output, id: &str) -> bool {
+    let message = output.stderr.to_ascii_lowercase();
+    output.exit_code != Some(0)
+        && (message.contains("notfound") && message.contains("sandbox not found")
+            || message.contains("not found") && message.contains(id))
+}
+
+async fn runtime_state(app: &App, id: &str) -> &'static str {
+    match run(app, &["sandbox", "get", id, "--output", "json"], 5).await {
+        Ok(output) if output.exit_code == Some(0) => runtime_phase(&output),
+        Ok(output) if runtime_missing(&output, id) => "missing",
+        _ => "unknown",
+    }
+}
+
+async fn observe(app: &App) -> Result<()> {
+    let before = now() - 30;
+    let records: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT id,state,checked_at FROM sandboxes
+         WHERE state IN ('ready','unknown') AND expires>$1 AND checked_at<=$2
+         ORDER BY checked_at LIMIT 4",
+    )
+    .bind(now())
+    .bind(before)
+    .fetch_all(app.db())
+    .await?;
+    let mut checks = tokio::task::JoinSet::new();
+    for (id, previous, checked_at) in records {
+        let app = app.clone();
+        checks.spawn(async move {
+            let state = runtime_state(&app, &id).await;
+            sqlx::query(
+                "UPDATE sandboxes SET state=$2,checked_at=$3,
+                     expires=CASE WHEN $2 IN ('stopped','missing') THEN 0 ELSE expires END
+                 WHERE id=$1 AND state=$4 AND checked_at=$5 AND expires>$3",
+            )
+            .bind(id)
+            .bind(state)
+            .bind(now())
+            .bind(previous)
+            .bind(checked_at)
+            .execute(app.db())
+            .await?;
+            Ok::<(), Error>(())
+        });
+    }
+    while let Some(check) = checks.join_next().await {
+        match check {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("Sandbox observation: {error:?}"),
+            Err(error) => eprintln!("Sandbox observation task: {error}"),
+        }
+    }
+    Ok(())
 }
 
 async fn reconcile(app: &App) -> Result<()> {
-    let Some((id, state)) = pending(app).await? else {
+    let Some(PendingSandbox {
+        id,
+        state,
+        image_ref,
+        ttl_seconds,
+    }) = pending(app).await?
+    else {
         return Ok(());
     };
     if state == "queued" {
+        let image = image_ref
+            .as_deref()
+            .or_else(|| {
+                app.0
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == SHELL)?
+                    .image
+                    .as_deref()
+            })
+            .ok_or(Error::unavailable("Sandbox image is unavailable"))?;
         if sqlx::query("UPDATE sandboxes SET state='provisioning' WHERE id=$1 AND state='queued'")
             .bind(&id)
             .execute(app.db())
@@ -279,6 +646,10 @@ async fn reconcile(app: &App) -> Result<()> {
         {
             return Ok(());
         }
+        // The workload has its own upper bound if the control plane cannot act on time.
+        let watchdog = (ttl_seconds + RUNTIME_DEADLINE_GRACE).to_string();
+        let vcpus = LIMITS.vcpus.to_string();
+        let memory = format!("{}Mi", LIMITS.memory_mib);
         let result = run(
             app,
             &[
@@ -288,16 +659,16 @@ async fn reconcile(app: &App) -> Result<()> {
                 &id,
                 "--detach",
                 "--cpu",
-                "1",
+                &vcpus,
                 "--memory",
-                "512Mi",
+                &memory,
                 "--policy",
                 &app.0.policy,
                 "--from",
-                &app.0.image,
+                image,
                 "--",
                 "sleep",
-                "3600",
+                &watchdog,
             ],
             90,
         )
@@ -310,44 +681,102 @@ async fn reconcile(app: &App) -> Result<()> {
             }
             "deleting"
         };
-        sqlx::query("UPDATE sandboxes SET state=$1 WHERE id=$2 AND state='provisioning'")
-            .bind(state)
-            .bind(&id)
-            .execute(app.db())
-            .await?;
+        sqlx::query(
+            "UPDATE sandboxes SET state=$1,checked_at=$3,
+                 expires=CASE WHEN $1='ready' THEN $3 + ttl_seconds ELSE 0 END
+             WHERE id=$2 AND state='provisioning'",
+        )
+        .bind(state)
+        .bind(&id)
+        .bind(now())
+        .execute(app.db())
+        .await?;
+    } else if state == "starting" || state == "stopping" {
+        let starting = state == "starting";
+        let expected = if starting { "ready" } else { "stopped" };
+        let observed = runtime_state(app, &id).await;
+        let next = if observed == "missing" || observed == "error" {
+            observed
+        } else if observed == expected {
+            expected
+        } else {
+            let command = if starting { "start" } else { "stop" };
+            match run(app, &["sandbox", command, &id], 90).await {
+                Ok(result) if result.exit_code == Some(0) => match runtime_state(app, &id).await {
+                    reported if reported == expected || matches!(reported, "missing" | "error") => {
+                        reported
+                    }
+                    _ => state.as_str(),
+                },
+                Ok(result) if runtime_missing(&result, &id) => "missing",
+                Ok(result) => {
+                    eprintln!("Sandbox {command} for {id} failed: {}", result.stderr);
+                    state.as_str()
+                }
+                Err(error) => {
+                    eprintln!("Sandbox {command} for {id} failed: {error:?}");
+                    state.as_str()
+                }
+            }
+        };
+        sqlx::query(
+            "UPDATE sandboxes SET state=$2,checked_at=$3,retry_at=$3+10,
+                 expires=CASE WHEN $2='ready' THEN $3+ttl_seconds
+                              WHEN $2 IN ('stopped','missing') THEN 0 ELSE expires END
+             WHERE id=$1 AND state=$4",
+        )
+        .bind(&id)
+        .bind(next)
+        .bind(now())
+        .bind(&state)
+        .execute(app.db())
+        .await?;
     } else {
-        let result = run(app, &["sandbox", "delete", &id], 30).await?;
-        if result.exit_code == Some(0)
-            && !result.stdout.to_ascii_lowercase().contains("pending")
-            && !result.stderr.to_ascii_lowercase().contains("pending")
-        {
-            sqlx::query("DELETE FROM sandboxes WHERE id=$1")
+        let deleted = match run(app, &["sandbox", "delete", &id], 30).await {
+            Ok(output)
+                if output.exit_code == Some(0)
+                    && !output.stdout.to_ascii_lowercase().contains("pending")
+                    && !output.stderr.to_ascii_lowercase().contains("pending") =>
+            {
+                true
+            }
+            Ok(_) => runtime_state(app, &id).await == "missing",
+            Err(error) => {
+                eprintln!("Sandbox delete for {id} failed: {error:?}");
+                false
+            }
+        };
+        if deleted {
+            sqlx::query("DELETE FROM sandboxes WHERE id=$1 AND state='deleting'")
                 .bind(&id)
                 .execute(app.db())
                 .await?;
-        } else if result.exit_code != Some(0) {
-            let check = run(app, &["sandbox", "get", &id, "--output", "json"], 15).await?;
-            let message = check.stderr.to_ascii_lowercase();
-            if check.exit_code != Some(0)
-                && (message.contains("notfound") || message.contains("not found"))
-                && message.contains(&id)
-            {
-                sqlx::query("DELETE FROM sandboxes WHERE id=$1")
-                    .bind(&id)
-                    .execute(app.db())
-                    .await?;
-            }
+        } else {
+            sqlx::query("UPDATE sandboxes SET retry_at=$1 WHERE id=$2 AND state='deleting'")
+                .bind(now() + 10)
+                .bind(&id)
+                .execute(app.db())
+                .await?;
         }
-        sqlx::query("UPDATE sandboxes SET created=$1 WHERE id=$2 AND state='deleting'")
-            .bind(now())
-            .bind(&id)
-            .execute(app.db())
-            .await?;
     }
+
     Ok(())
 }
 
 pub fn start_cleanup(app: App) {
+    if !app.0.demo {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(3));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                if let Err(error) = observe(&app).await {
+                    eprintln!("Sandbox observation: {error:?}");
+                }
+            }
+        });
+    }
     tokio::spawn(async move {
         if let Err(error) =
             sqlx::query("UPDATE sandboxes SET state='deleting' WHERE state='provisioning'")
