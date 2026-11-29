@@ -18,13 +18,14 @@ async fn demo(db: PgPool) -> (App, Router) {
         db,
         origin: ORIGIN.into(),
         demo: true,
+        docker: false,
         invite: String::new(),
         stripe: None,
         billing_lock: tokio::sync::Mutex::new(()),
         sandbox_slots: tokio::sync::Semaphore::new(8),
         policy: String::new(),
         retain_workspace: true,
-        profiles: sandbox::load_profiles(true).unwrap(),
+        profiles: sandbox::load_profiles(true, false).unwrap(),
         cli: String::new(),
     }));
     (app.clone(), api_router(app))

@@ -1,0 +1,14 @@
+.git
+.github
+.agents
+.DS_Store
+node_modules
+target
+apps/web/dist
+apps/web/.tanstack
+apps/web/.nitro
+apps/web/.output
+design_choice
+playwright-report
+test-results
+*.log

@@ -26,12 +26,12 @@ export default function BrowserTerminal({ id, onDetach }: { id: string; onDetach
       fontSize: 13,
       lineHeight: 1.25,
       theme: {
-        background: '#141a20',
-        foreground: '#ebeee9',
-        cursor: '#b8f16e',
-        selectionBackground: '#354a38',
-        green: '#b8f16e',
-        brightGreen: '#d6ffab',
+        background: '#080b10',
+        foreground: '#f1f5fb',
+        cursor: '#5c9bff',
+        selectionBackground: '#1c3252',
+        green: '#7ee787',
+        brightGreen: '#a5f3b0',
       },
     })
     const fit = new FitAddon()
