@@ -1467,9 +1467,15 @@ input::placeholder,
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 6px;
   width: 100%;
-  padding: 13px 14px;
+  padding: 14px 16px;
+}
+
+.choice.compute-card[aria-checked='true'] .kit-check,
+.choice.compute-card[data-checked] .kit-check {
+  opacity: 1;
 }
 
 .compute-card-head {
@@ -1483,13 +1489,14 @@ input::placeholder,
   font-size: 0.78rem;
   font-weight: 450;
   color: var(--muted);
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .compute-card-spec {
+  display: block;
   font-size: 0.76rem;
   color: var(--text);
-  margin-top: 2px;
+  margin-top: 4px;
   white-space: nowrap;
 }
 
