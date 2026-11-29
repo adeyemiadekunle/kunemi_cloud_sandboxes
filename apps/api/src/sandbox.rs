@@ -520,7 +520,7 @@ async fn pending(app: &App) -> Result<Option<PendingSandbox>> {
         "UPDATE sandboxes SET state=CASE WHEN on_timeout='stop' THEN 'stopping' ELSE 'deleting' END,
              retry_at=0
          WHERE expires>0 AND expires<=$1
-           AND (state IN ('ready','unknown') OR state='error' AND on_timeout='delete')"
+           AND state IN ('ready','unknown','error')"
     ).bind(timestamp).execute(db).await?;
     Ok(sqlx::query_as(
         "SELECT id,state,image_ref,ttl_seconds FROM sandboxes
@@ -695,18 +695,17 @@ async fn reconcile(app: &App) -> Result<()> {
     } else if state == "starting" || state == "stopping" {
         let starting = state == "starting";
         let expected = if starting { "ready" } else { "stopped" };
+        let settled = |reported| {
+            reported == expected || reported == "missing" || (starting && reported == "error")
+        };
         let observed = runtime_state(app, &id).await;
-        let next = if observed == "missing" || observed == "error" {
+        let next = if settled(observed) {
             observed
-        } else if observed == expected {
-            expected
         } else {
             let command = if starting { "start" } else { "stop" };
             match run(app, &["sandbox", command, &id], 90).await {
                 Ok(result) if result.exit_code == Some(0) => match runtime_state(app, &id).await {
-                    reported if reported == expected || matches!(reported, "missing" | "error") => {
-                        reported
-                    }
+                    reported if settled(reported) => reported,
                     _ => state.as_str(),
                 },
                 Ok(result) if runtime_missing(&result, &id) => "missing",
@@ -795,4 +794,105 @@ pub fn start_cleanup(app: App) {
             }
         }
     });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn errored_sandbox_retries_stop_on_timeout_and_keeps_its_record(db: PgPool) {
+        let directory = env::temp_dir().join(format!("kunemi-timeout-{}", token()));
+        fs::create_dir(&directory).unwrap();
+        let cli = directory.join("openshell");
+        fs::write(
+            &cli,
+            r#"#!/bin/sh
+phase="$0.phase"
+case "$1:$2:$3" in
+  sandbox:get:cloud-test)
+    if [ -f "$phase" ]; then
+      printf '{"phase":"Stopped"}\n'
+    else
+      printf '{"phase":"Error"}\n'
+    fi
+    ;;
+  sandbox:stop:cloud-test)
+    if [ -f "$0.attempted" ]; then
+      touch "$phase"
+    else
+      touch "$0.attempted"
+    fi
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let app = App(Arc::new(Config {
+            db,
+            origin: String::new(),
+            demo: false,
+            invite: String::new(),
+            stripe: None,
+            billing_lock: tokio::sync::Mutex::new(()),
+            sandbox_slots: tokio::sync::Semaphore::new(8),
+            policy: String::new(),
+            retain_workspace: true,
+            profiles: Vec::new(),
+            cli: cli.to_str().unwrap().into(),
+        }));
+        let db = app.db();
+        sqlx::query(
+            "INSERT INTO users (id,email,password) VALUES ('owner','owner@example.test','')",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sandboxes (id,owner,label,state,expires,created,on_timeout)
+             VALUES ('cloud-test','owner','Retained workspace','ready',$1,$2,'stop')",
+        )
+        .bind(now() + 3600)
+        .bind(now())
+        .execute(db)
+        .await
+        .unwrap();
+
+        let sandbox = || async {
+            sqlx::query_as::<_, (String, i64, i64)>(
+                "SELECT state,expires,retry_at FROM sandboxes WHERE id='cloud-test'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap()
+        };
+        observe(&app).await.unwrap();
+        reconcile(&app).await.unwrap();
+        assert_eq!(sandbox().await.0, "error");
+        assert!(!cli.with_extension("attempted").exists());
+
+        sqlx::query("UPDATE sandboxes SET expires=1 WHERE id='cloud-test'")
+            .execute(db)
+            .await
+            .unwrap();
+        reconcile(&app).await.unwrap();
+        let (state, expires, retry_at) = sandbox().await;
+        assert_eq!((state.as_str(), expires), ("stopping", 1));
+        assert!(retry_at > now());
+        assert!(cli.with_extension("attempted").exists());
+
+        reconcile(&app).await.unwrap();
+        assert_eq!(sandbox().await.0, "stopping");
+        sqlx::query("UPDATE sandboxes SET retry_at=0 WHERE id='cloud-test'")
+            .execute(db)
+            .await
+            .unwrap();
+        reconcile(&app).await.unwrap();
+        let (state, expires, _) = sandbox().await;
+        assert_eq!((state.as_str(), expires), ("stopped", 0));
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
