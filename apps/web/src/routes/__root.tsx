@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { createRootRoute, HeadContent, Outlet, Scripts } from '@tanstack/react-router'
 import styles from '../styles.css?url'
 
@@ -12,6 +12,7 @@ export const Route = createRootRoute({
     ],
     links: [{ rel: 'stylesheet', href: styles }],
   }),
+  shellComponent: Document,
   component: Root,
 })
 
@@ -24,14 +25,20 @@ function Root() {
   )
 
   return (
+    <QueryClientProvider client={queryClient}>
+      <Outlet />
+    </QueryClientProvider>
+  )
+}
+
+function Document({ children }: { children: ReactNode }) {
+  return (
     <html lang="en">
       <head>
         <HeadContent />
       </head>
       <body>
-        <QueryClientProvider client={queryClient}>
-          <Outlet />
-        </QueryClientProvider>
+        {children}
         <Scripts />
       </body>
     </html>

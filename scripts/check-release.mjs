@@ -29,7 +29,7 @@ const chunks = await Promise.all(
   assets.map(async (name) => ({
     feature: name.startsWith('browser-terminal-')
       ? 'terminal'
-      : /^(sandbox-launcher|sheet-presentation)-/.test(name)
+      : name.startsWith('sandbox-launcher-')
         ? 'launcher'
         : 'dashboard',
     bytes: gzipSync(await readFile(`${web}/assets/${name}`)).length,

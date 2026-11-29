@@ -1,19 +1,11 @@
 import { Button } from '@ui-sdk/react/button'
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@ui-sdk/react/dialog'
 import { Input } from '@ui-sdk/react/input'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
-import { ArrowRight, Cpu, LockKeyhole, Shield, X, type LucideIcon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { ArrowRight, Clock3, Cpu, Shield, type LucideIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { SandboxLimits, SandboxProfile } from './api'
 
-export default function LaunchDialog({
+export default function SandboxLauncher({
   initialProfile,
   kitIcon,
   profiles,
@@ -21,7 +13,7 @@ export default function LaunchDialog({
   limits,
   busy,
   error,
-  close,
+  cancel,
   launch,
 }: {
   initialProfile: string
@@ -31,45 +23,40 @@ export default function LaunchDialog({
   limits: SandboxLimits
   busy: boolean
   error?: string
-  close: () => void
+  cancel: () => void
   launch: (event: FormEvent<HTMLFormElement>) => void
 }) {
   const [duration, setDuration] = useState(String(limits.default_ttl_hours))
+  const [customHours, setCustomHours] = useState('')
   const [timeout, setTimeoutAction] = useState(canStop ? 'stop' : 'delete')
   const [profile, setProfile] = useState(initialProfile)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => heading.current?.focus(), [])
+
   const presets = [...new Set([limits.default_ttl_hours, 4, 8, limits.max_ttl_hours])]
     .filter((hours) => hours >= limits.min_ttl_hours && hours <= limits.max_ttl_hours)
     .sort((a, b) => a - b)
+  const kitLabel = profiles.find(({ id }) => id === profile)?.label
+  const AgentIcon = kitIcon(profile)
+  const hours = duration === 'custom' ? customHours : duration
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open, details) => {
-        if (!open && busy) details.cancel()
-        else if (!open) close()
-      }}
-    >
-      <DialogBackdrop className="launch-backdrop" />
-      <DialogContent className="launch-dialog">
-        <div className="dialog-head">
-          <div>
-            <DialogTitle>New sandbox</DialogTitle>
-            <DialogDescription>
-              Choose an agent, then configure how its workspace runs.
-            </DialogDescription>
-          </div>
-          <DialogClose className="icon-button" aria-label="Close launcher" disabled={busy}>
-            <X size={18} />
-          </DialogClose>
+    <>
+      <header className="page-heading">
+        <div>
+          <h1 id="launch-title" ref={heading} tabIndex={-1}>
+            New sandbox
+          </h1>
+          <p>Choose an agent and set how long its workspace should run.</p>
         </div>
-        <form onSubmit={launch} className="grid gap-5">
-          <div className="grid gap-2">
-            <div className="launcher-label" id="launcher-kit">
-              Agent kit
-            </div>
+      </header>
+      <form onSubmit={launch} className="launch-layout" aria-labelledby="launch-title">
+        <div className="grid gap-4">
+          <section className="panel launch-section">
+            <h2 id="launcher-kit">Agent kit</h2>
             <RadioGroup
               aria-labelledby="launcher-kit"
-              className="grid grid-cols-2 gap-2"
+              className="launch-agent-grid"
               name="profile"
               required
               value={profile}
@@ -87,17 +74,15 @@ export default function LaunchDialog({
                 )
               })}
             </RadioGroup>
-          </div>
-          <label className="grid gap-2">
-            Sandbox name
-            <Input name="label" placeholder="e.g. payments-refactor" required maxLength={40} />
-          </label>
-          <div className="grid gap-2">
-            <div className="launcher-label" id="launch-duration">
-              Run time
-            </div>
+            <label className="grid gap-2">
+              Sandbox name
+              <Input name="label" placeholder="e.g. payments-refactor" required maxLength={40} />
+            </label>
+          </section>
+          <section className="panel launch-section">
+            <h2 id="launch-duration">Run time</h2>
             <RadioGroup
-              className="flex flex-wrap gap-2"
+              className="launch-options"
               aria-labelledby="launch-duration"
               name="duration"
               required
@@ -122,38 +107,49 @@ export default function LaunchDialog({
                   min={limits.min_ttl_hours}
                   max={limits.max_ttl_hours}
                   step={1}
+                  value={customHours}
+                  onChange={(event) => setCustomHours(event.target.value)}
                   required
                 />
               </label>
             )}
-          </div>
-          {canStop && (
-            <div className="grid gap-2">
-              <div className="launcher-label" id="launch-timeout">
-                On timeout
+            {canStop && (
+              <div className="grid gap-2">
+                <h3 className="launcher-label" id="launch-timeout">
+                  When the time is up
+                </h3>
+                <RadioGroup
+                  className="launch-options"
+                  aria-labelledby="launch-timeout"
+                  name="on_timeout"
+                  value={timeout}
+                  onValueChange={(value) => value && setTimeoutAction(value)}
+                >
+                  <Radio className="choice time-choice" value="stop">
+                    Stop and keep files
+                  </Radio>
+                  <Radio className="choice time-choice" value="delete">
+                    Delete sandbox
+                  </Radio>
+                </RadioGroup>
               </div>
-              <RadioGroup
-                className="flex flex-wrap gap-2"
-                aria-labelledby="launch-timeout"
-                name="on_timeout"
-                value={timeout}
-                onValueChange={(value) => value && setTimeoutAction(value)}
-              >
-                <Radio className="choice time-choice" value="stop">
-                  Stop and keep files
-                </Radio>
-                <Radio className="choice time-choice" value="delete">
-                  Delete sandbox
-                </Radio>
-              </RadioGroup>
-            </div>
-          )}
-          <p className="launcher-note" aria-live="polite">
-            {timeout === 'stop'
-              ? 'At the deadline, running processes end and the workspace stays saved.'
-              : 'At the deadline, the sandbox and its files are deleted.'}
-          </p>
-          <dl className="launcher-summary grid gap-2">
+            )}
+            <p className="launcher-note" aria-live="polite">
+              {timeout === 'stop'
+                ? 'Running processes end and the workspace stays saved.'
+                : 'The sandbox and its files are deleted when the time is up.'}
+            </p>
+          </section>
+        </div>
+        <section className="panel launch-review" aria-labelledby="launch-review-title">
+          <h2 id="launch-review-title">Run summary</h2>
+          <div className="launch-review-kit">
+            <span className={`kit-icon ${profile}`}>
+              <AgentIcon size={21} />
+            </span>
+            <strong>{kitLabel}</strong>
+          </div>
+          <dl className="launcher-summary grid gap-3">
             <div>
               <dt>
                 <Cpu size={15} /> Compute
@@ -164,34 +160,35 @@ export default function LaunchDialog({
             </div>
             <div>
               <dt>
+                <Clock3 size={15} /> Run time
+              </dt>
+              <dd>{hours ? `${hours} ${hours === '1' ? 'hour' : 'hours'}` : 'Set a duration'}</dd>
+            </div>
+            <div>
+              <dt>
                 <Shield size={15} /> Network
               </dt>
               <dd>Gateway policy</dd>
             </div>
-            {profile !== 'shell' && (
-              <div>
-                <dt>
-                  <LockKeyhole size={15} /> Credentials
-                </dt>
-                <dd>Configure in the sandbox</dd>
-              </div>
-            )}
           </dl>
+          {profile !== 'shell' && (
+            <p className="launcher-note">Configure agent credentials in the sandbox terminal.</p>
+          )}
           {error && (
-            <p role="alert" className="error">
+            <p className="error" role="alert">
               {error}
             </p>
           )}
-          <div className="dialog-actions">
-            <DialogClose className="secondary" disabled={busy}>
-              Cancel
-            </DialogClose>
+          <div className="launch-actions">
             <Button type="submit" className="primary" disabled={busy}>
               {busy ? 'Launching…' : 'Launch'} <ArrowRight size={16} />
             </Button>
+            <Button type="button" className="secondary" disabled={busy} onClick={cancel}>
+              Cancel
+            </Button>
           </div>
-        </form>
-      </DialogContent>
-    </Dialog>
+        </section>
+      </form>
+    </>
   )
 }
