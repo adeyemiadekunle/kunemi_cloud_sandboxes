@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Apply stop-on-timeout to errored sandboxes and retry until OpenShell confirms the runtime stopped or disappeared.
+
 ### Added
 
 - Dark sandbox inventory, searchable agent kits with copyable CLI commands, and a dedicated launch page with a live run summary built with UI SDK and Tailwind CSS.
