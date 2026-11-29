@@ -4,8 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow = "1"
 argon2 = "0.5"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+portable-pty = "0.9"
 hex = "0.4"
 hmac = "0.12"
 rand = "0.8"

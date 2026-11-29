@@ -1,6 +1,7 @@
 mod auth;
 mod billing;
 mod sandbox;
+mod terminal;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +34,8 @@ struct Config {
     billing_lock: tokio::sync::Mutex<()>,
     sandbox_slots: tokio::sync::Semaphore,
     policy: String,
-    image: String,
+    retain_workspace: bool,
+    profiles: Vec<sandbox::Profile>,
     cli: String,
 }
 
@@ -90,6 +92,13 @@ fn setting(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.to_owned())
 }
 
+fn matching_origin(app: &App, headers: &HeaderMap) -> bool {
+    headers
+        .get("origin")
+        .and_then(|origin| origin.to_str().ok())
+        == Some(app.0.origin.as_str())
+}
+
 async fn api_guard(State(app): State<App>, request: Request, next: Next) -> Response {
     if request.method() != axum::http::Method::GET
         && request
@@ -97,11 +106,7 @@ async fn api_guard(State(app): State<App>, request: Request, next: Next) -> Resp
             .get::<axum::extract::OriginalUri>()
             .map(|uri| uri.0.path())
             != Some("/api/stripe/webhook")
-        && request
-            .headers()
-            .get("origin")
-            .and_then(|origin| origin.to_str().ok())
-            != Some(app.0.origin.as_str())
+        && !matching_origin(&app, request.headers())
     {
         return Error(StatusCode::FORBIDDEN, "Request origin is invalid").into_response();
     }
@@ -134,13 +139,7 @@ fn api_router(app: App) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .route("/account", get(account))
-        .route(
-            "/config",
-            get({
-                let app = app.clone();
-                move || async move { Json(json!({"demo":app.0.demo})) }
-            }),
-        )
+        .route("/config", get(sandbox::config))
         .route("/register", post(auth::register))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
@@ -150,6 +149,9 @@ fn api_router(app: App) -> Router {
         .route("/sandboxes", get(sandbox::list).post(sandbox::create))
         .route("/sandboxes/{id}", axum::routing::delete(sandbox::remove))
         .route("/sandboxes/{id}/exec", post(sandbox::exec))
+        .route("/sandboxes/{id}/stop", post(sandbox::stop))
+        .route("/sandboxes/{id}/start", post(sandbox::start))
+        .route("/sandboxes/{id}/terminal", get(terminal::attach))
         .fallback(|| async { Error(StatusCode::NOT_FOUND, "API route not found") })
         .layer(middleware::from_fn_with_state(app.clone(), api_guard))
         .with_state(app);
@@ -175,20 +177,16 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     let invite = setting("REGISTRATION_CODE", "");
     let policy = setting("OPENSHELL_POLICY", "");
-    let image = setting("OPENSHELL_IMAGE", "");
+    let retain_workspace =
+        demo || setting("OPENSHELL_RETAIN_WORKSPACE", "false").parse::<bool>()?;
+    let profiles = sandbox::load_profiles(demo)?;
     let stripe = if demo {
         None
     } else {
         Some(billing::Stripe::from_env()?)
     };
-    if !demo
-        && (invite.len() < 24
-            || !std::path::Path::new(&policy).is_file()
-            || !image.contains("@sha256:"))
-    {
-        return Err(
-            "Live mode requires a registration code, policy file, and digest-pinned image.".into(),
-        );
+    if !demo && (invite.len() < 24 || !std::path::Path::new(&policy).is_file()) {
+        return Err("Live mode requires a registration code and policy file.".into());
     }
     let database = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
     let db = PgPoolOptions::new()
@@ -214,7 +212,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         invite,
         stripe,
         policy,
-        image,
+        retain_workspace,
+        profiles,
         cli: setting("OPENSHELL_BIN", "openshell"),
         billing_lock: tokio::sync::Mutex::new(()),
         sandbox_slots: tokio::sync::Semaphore::new(8),
