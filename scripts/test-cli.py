@@ -98,7 +98,9 @@ with tempfile.TemporaryDirectory() as directory:
             assert status == 200, result
             kunemi("login", "--url", origin, "--email", email, "--password-stdin", stdin=password)
             assert session.stat().st_mode & 0o777 == 0o600
-            assert "opencode\tOpenCode" in kunemi("profiles").stdout
+            profiles = kunemi("profiles").stdout
+            assert "opencode\tOpenCode" in profiles
+            assert "antigravity\tAntigravity" in profiles
             sandbox = kunemi("launch", "CLI smoke", "--profile", "opencode").stdout.strip()
             assert re.fullmatch(r"cloud-[a-f0-9]{24}", sandbox)
             assert "ready\topencode\tCLI smoke" in kunemi("list").stdout

@@ -1,6 +1,6 @@
 # Kunemi Cloud Sandboxes
 
-Kunemi Cloud Sandboxes is a self-hosted platform for running coding agents in isolated NVIDIA OpenShell environments. Users sign in, manage their subscriptions, and launch a Shell, Codex, Claude Code, or OpenCode profile. A Rust/Axum service serves the TanStack Start dashboard and API on the same origin. PostgreSQL stores accounts, sessions, and sandbox records. Stripe Checkout and the customer portal handle subscription payments.
+Kunemi Cloud Sandboxes is a self-hosted platform for running coding agents in isolated NVIDIA OpenShell environments. Users sign in, manage their subscriptions, and launch a Shell, Codex, Claude Code, OpenCode, or Antigravity profile. A Rust/Axum service serves the TanStack Start dashboard and API on the same origin. PostgreSQL stores accounts, sessions, and sandbox records. Stripe Checkout and the customer portal handle subscription payments.
 
 See the [implementation plan](PLAN.md) and [changelog](CHANGELOG.md) for project status.
 
@@ -72,7 +72,7 @@ To create the bundle locally after building and testing, run `bash scripts/packa
 ## Set up a live pilot
 
 1. Install a matching OpenShell CLI, gateway, and supervisor release with `sandbox create --detach` and `sandbox exec --no-login-shell`. Under the service account, register and select a dedicated gateway. Use a supported driver that enforces CPU and memory limits. Keep gateway credentials and the management endpoint private.
-2. Set `OPENSHELL_IMAGE` to a digest-pinned Shell image. Set `OPENSHELL_CODEX_IMAGE`, `OPENSHELL_CLAUDE_IMAGE`, or `OPENSHELL_OPENCODE_IMAGE` to enable an agent profile. Supply images with `sleep` and `/bin/sh` and install the corresponding agent in each agent image. Include `tmux` for terminal reconnect. The API selects the image for the chosen profile. Supply a reviewed OpenShell policy file and verify effective isolation on the gateway before inviting users. See the [OpenShell gateway guide](https://docs.nvidia.com/openshell/latest/sandboxes/manage-gateways) and [sandbox commands](https://docs.nvidia.com/openshell/latest/how-it-works/sandboxes/overview).
+2. Set `OPENSHELL_IMAGE` to a digest-pinned Shell image. Set the corresponding image variable to enable each agent profile (`OPENSHELL_CODEX_IMAGE`, `OPENSHELL_CLAUDE_IMAGE`, `OPENSHELL_OPENCODE_IMAGE`, or `OPENSHELL_ANTIGRAVITY_IMAGE`). Supply images with `sleep` and `/bin/sh` and install the corresponding agent in each agent image. Include `tmux` for terminal reconnect. The API selects the image for the chosen profile. Supply a reviewed OpenShell policy file and verify effective isolation on the gateway before inviting users. See the [OpenShell gateway guide](https://docs.nvidia.com/openshell/latest/sandboxes/manage-gateways) and [sandbox commands](https://docs.nvidia.com/openshell/latest/how-it-works/sandboxes/overview).
 3. Create a recurring Stripe price and enable the Customer Portal. Configure `/api/stripe/webhook` on your domain for `checkout.session.completed` and `customer.subscription.created`, `customer.subscription.updated`, and `customer.subscription.deleted`. Start with Stripe test credentials. The platform activates access when Stripe reports the configured price on an active or trialing subscription. See [Stripe Checkout subscriptions](https://docs.stripe.com/payments/checkout/build-subscriptions) and [Stripe webhooks](https://docs.stripe.com/webhooks).
 4. Supply the settings in [`.env.example`](.env.example) through the service environment. Set a random registration code of at least 24 characters. Build with `npm ci && npm run build && cargo build --workspace --release --locked`. Run `target/release/kunemi_cloud_sandboxes` from the repository root behind an HTTPS reverse proxy. Forward WebSocket upgrades for `/api/sandboxes/*/terminal`, preserve the request Origin header, and configure a timeout appropriate for sandbox sessions. Provide a PostgreSQL database for live mode. The startup role needs schema migration permissions. Back up the database, rate-limit registration and login at the proxy, and run one API instance against each database and dedicated gateway.
 5. Verify registration, Stripe test checkout, webhook delivery, launch, command execution, deletion, and subscription cancellation on your deployment.
@@ -106,7 +106,7 @@ kunemi profiles
 kunemi launch my-agent --profile codex --ttl-hours 2 --attach
 ```
 
-Start the agent inside the sandbox with `codex`, `claude`, or `opencode` and configure its model provider there. Press **Ctrl+]** to detach. Run `kunemi list` to get the sandbox ID and then `kunemi attach <id>` to return. With `tmux` installed in the image, Kunemi attaches to the same session while the sandbox stays alive. An image without `tmux` starts a new shell on each attach.
+Start the agent inside the sandbox with `codex`, `claude`, `opencode`, or `agy` and configure its model provider there. Press **Ctrl+]** to detach. Run `kunemi list` to get the sandbox ID and then `kunemi attach <id>` to return. With `tmux` installed in the image, Kunemi attaches to the same session while the sandbox stays alive. An image without `tmux` starts a new shell on each attach.
 
 Use `kunemi stop <id>` to release compute and `kunemi start <id>` to start again. Attaching to a stopped sandbox starts it automatically on a retention-enabled gateway. Use `--on-timeout stop` or `--on-timeout delete` when launching to choose the expiry action explicitly. `kunemi delete <id>` removes the sandbox, and `kunemi logout` revokes the CLI account session.
 
@@ -124,3 +124,15 @@ docker buildx imagetools inspect "$image"
 ```
 
 Set `OPENSHELL_OPENCODE_IMAGE` to the published image reference with its `@sha256:` digest and restart the Kunemi server. Allow the selected model provider through the sandbox's network policy. Launch with `kunemi launch my-workspace --profile opencode --attach` and run `opencode` in the attached terminal.
+
+### Antigravity sandbox image
+
+The [Antigravity image recipe](images/antigravity/Dockerfile) pins Google's Antigravity CLI 1.5.19 for Linux x86-64 by checksum and includes `tmux`. Build and push it to a registry that your OpenShell gateway can pull from.
+
+```bash
+image=registry.example.com/kunemi/antigravity:1.5.19
+docker buildx build --platform linux/amd64 --push --tag "$image" images/antigravity
+docker buildx imagetools inspect "$image"
+```
+
+Set `OPENSHELL_ANTIGRAVITY_IMAGE` to the published image reference with its `@sha256:` digest, then restart the Kunemi server. Select **Antigravity** under **Agent kits**, or run `kunemi launch my-workspace --profile antigravity --attach`. Run `agy` once connected. For a browserless sandbox using a Gemini API key, set `modelProvider` to `gemini` in `~/.gemini/antigravity-cli/settings.json` and provide `GEMINI_API_KEY` inside the sandbox. Allow the Google endpoints required by your authentication method through the OpenShell network policy. [Google Antigravity authentication](https://antigravity.google/docs/install?tab=cli)

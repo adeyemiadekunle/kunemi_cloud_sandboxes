@@ -403,6 +403,10 @@ input::placeholder {
   color: #dec7fa;
   background: #382e4d;
 }
+.kit-icon.antigravity {
+  color: #a7eadf;
+  background: #203d3c;
+}
 .status {
   display: inline-flex;
   align-items: center;
