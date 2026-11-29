@@ -6,10 +6,12 @@ test('a customer can register, launch, connect, delete and sign back in', async 
   const password = 'e2e-test-password-123'
   const terminalRequests: string[] = []
   const launcherRequests: string[] = []
+  const browserErrors: string[] = []
+  page.on('pageerror', (error) => browserErrors.push(error.message))
   page.on('request', (request) => {
     if (/\/assets\/browser-terminal-.*\.js$/.test(request.url()))
       terminalRequests.push(request.url())
-    if (/\/assets\/(sandbox-launcher|sheet-presentation)-.*\.js$/.test(request.url()))
+    if (/\/assets\/sandbox-launcher-.*\.js$/.test(request.url()))
       launcherRequests.push(request.url())
   })
   await page.goto('/')
@@ -28,7 +30,7 @@ test('a customer can register, launch, connect, delete and sign back in', async 
   await page.getByLabel('Search agent kits').fill('antigravity')
   expect(launcherRequests).toEqual([])
   await page.getByRole('button', { name: 'Configure' }).click()
-  const launcher = page.getByRole('dialog', { name: 'New sandbox' })
+  const launcher = page.getByRole('form', { name: 'New sandbox' })
   const antigravity = launcher.getByRole('radio', { name: 'Antigravity' })
   await expect(antigravity).toBeChecked()
   expect((await antigravity.boundingBox())?.width).toBeGreaterThan(70)
@@ -36,6 +38,7 @@ test('a customer can register, launch, connect, delete and sign back in', async 
   await launcher.getByLabel('Sandbox name').fill('Browser workspace')
   await launcher.getByRole('radio', { name: 'Custom' }).click()
   await launcher.getByLabel('Hours (1–24)').fill('2')
+  await expect(launcher.getByRole('region', { name: 'Run summary' })).toContainText('2 hours')
   await launcher.getByRole('button', { name: 'Launch', exact: true }).click()
   await expect(page.getByText('Antigravity · Stops at', { exact: false })).toBeVisible()
   await page.reload()
@@ -93,11 +96,12 @@ test('a customer can register, launch, connect, delete and sign back in', async 
   })
   await page.reload()
   await page.getByRole('button', { name: 'New', exact: true }).click()
-  const mobileLauncher = page.getByRole('dialog', { name: 'New sandbox' })
+  const mobileLauncher = page.getByRole('form', { name: 'New sandbox' })
   await expect(mobileLauncher).toBeVisible()
   await expect(mobileLauncher.getByRole('radio', { name: '4 hours', exact: true })).toBeChecked()
   await expect(mobileLauncher.getByText('3 vCPU · 768 MiB RAM')).toBeVisible()
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390)
+  expect(browserErrors).toEqual([])
 })

@@ -9,6 +9,7 @@ import {
   Box,
   Braces,
   Code2,
+  Copy,
   Layers3,
   Orbit,
   Plus,
@@ -27,7 +28,7 @@ import {
   type SandboxProfile,
 } from './api'
 
-const LaunchDialog = lazy(() => import('./sandbox-launcher'))
+const SandboxLauncher = lazy(() => import('./sandbox-launcher'))
 const BrowserTerminal = lazy(() => import('./browser-terminal'))
 
 const kits = {
@@ -106,6 +107,7 @@ export function SandboxWorkspace({
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
   const [kitSearch, setKitSearch] = useState('')
+  const [copiedKit, setCopiedKit] = useState('')
   const selected = sandboxes.find((sandbox) => sandbox.id === selectedId)
   const canConnect = selected?.state === 'ready' && account.subscribed
   const shownMode = canConnect ? mode : 'overview'
@@ -161,6 +163,52 @@ export function SandboxWorkspace({
   const profileLabel = (id: string) => profiles.find((profile) => profile.id === id)?.label ?? id
   const canLaunch = account.subscribed && !busy && Boolean(limits)
 
+  if (launchProfile !== null && limits && account.subscribed && profiles.length > 0) {
+    return (
+      <Suspense fallback={<p role="status">Loading launcher…</p>}>
+        <SandboxLauncher
+          key={launchProfile}
+          kitIcon={(id) => kitInfo(id).icon}
+          initialProfile={launchProfile}
+          profiles={profiles}
+          canStop={canStop}
+          limits={limits}
+          busy={busy}
+          error={error}
+          cancel={() => {
+            clearError()
+            setLaunchProfile(null)
+          }}
+          launch={(event) => {
+            event.preventDefault()
+            const fields = new FormData(event.currentTarget)
+            perform(async () => {
+              const sandbox = await api<Sandbox>('/sandboxes', 'POST', {
+                label: fields.get('label'),
+                profile: fields.get('profile'),
+                ttl_hours: Number(
+                  fields.get('duration') === 'custom'
+                    ? fields.get('ttl_hours')
+                    : fields.get('duration'),
+                ),
+                on_timeout: fields.get('on_timeout') ?? undefined,
+              })
+              await queryClient.cancelQueries({ queryKey })
+              queryClient.setQueryData<Sandbox[]>(queryKey, (current) => [
+                sandbox,
+                ...(current ?? []).filter(({ id }) => id !== sandbox.id),
+              ])
+              void queryClient.invalidateQueries({ queryKey })
+              setLaunchProfile(null)
+              setView('sandboxes')
+              openSandbox(sandbox.id, 'overview')
+            })
+          }}
+        />
+      </Suspense>
+    )
+  }
+
   return (
     <>
       {!account.subscribed && (
@@ -195,6 +243,7 @@ export function SandboxWorkspace({
           <div className="kit-grid">
             {visibleKits.map(({ id, label }) => {
               const { icon: Icon, description } = kitInfo(id)
+              const command = `kunemi launch my-workspace --profile ${id} --attach`
               return (
                 <article key={id} className="panel kit-card">
                   <span className={`kit-icon ${id}`}>
@@ -211,7 +260,22 @@ export function SandboxWorkspace({
                   >
                     Configure <ArrowRight size={15} />
                   </Button>
-                  <code>kunemi launch my-workspace --profile {id} --attach</code>
+                  <div className="kit-command">
+                    <code>{command}</code>
+                    <Button
+                      className="icon-button"
+                      aria-label={`Copy ${label} launch command`}
+                      onClick={() => {
+                        setCopiedKit('')
+                        perform(async () => {
+                          await navigator.clipboard.writeText(command)
+                          setCopiedKit(id)
+                        })
+                      }}
+                    >
+                      {copiedKit === id ? 'Copied' : <Copy size={15} />}
+                    </Button>
+                  </div>
                 </article>
               )
             })}
@@ -384,13 +448,20 @@ export function SandboxWorkspace({
                 <p>Loading sandboxes…</p>
               </div>
             ) : sandboxes.length === 0 ? (
-              <div className="empty">
+              <div className="empty inventory-empty">
                 <span className="empty-mark">
                   <Box size={28} />
                 </span>
                 <h2>No sandboxes yet</h2>
                 <p>Launch from an agent kit or start with a shell.</p>
                 <div className="actions">
+                  <Button
+                    className="primary"
+                    disabled={!canLaunch || profiles.length === 0}
+                    onClick={() => openLauncher(profiles[0].id)}
+                  >
+                    <Plus size={16} /> New sandbox
+                  </Button>
                   <Button className="secondary" onClick={() => goTo('kits')}>
                     Browse agent kits <ArrowRight size={15} />
                   </Button>
@@ -462,46 +533,6 @@ export function SandboxWorkspace({
             )}
           </section>
         </>
-      )}
-
-      {launchProfile !== null && limits && (
-        <Suspense fallback={<p role="status">Loading launcher…</p>}>
-          <LaunchDialog
-            kitIcon={(id) => kitInfo(id).icon}
-            initialProfile={launchProfile}
-            profiles={profiles}
-            canStop={canStop}
-            limits={limits}
-            busy={busy}
-            error={error}
-            close={() => setLaunchProfile(null)}
-            launch={(event) => {
-              event.preventDefault()
-              const fields = new FormData(event.currentTarget)
-              perform(async () => {
-                const sandbox = await api<Sandbox>('/sandboxes', 'POST', {
-                  label: fields.get('label'),
-                  profile: fields.get('profile'),
-                  ttl_hours: Number(
-                    fields.get('duration') === 'custom'
-                      ? fields.get('ttl_hours')
-                      : fields.get('duration'),
-                  ),
-                  on_timeout: fields.get('on_timeout') ?? undefined,
-                })
-                await queryClient.cancelQueries({ queryKey })
-                queryClient.setQueryData<Sandbox[]>(queryKey, (current) => [
-                  sandbox,
-                  ...(current ?? []).filter(({ id }) => id !== sandbox.id),
-                ])
-                void queryClient.invalidateQueries({ queryKey })
-                setLaunchProfile(null)
-                setView('sandboxes')
-                openSandbox(sandbox.id, 'overview')
-              })
-            }}
-          />
-        </Suspense>
       )}
     </>
   )

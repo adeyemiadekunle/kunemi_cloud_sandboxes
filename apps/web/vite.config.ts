@@ -4,7 +4,14 @@ import react from '@vitejs/plugin-react'
 import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 
 export default defineConfig({
-  plugins: [tanstackStart({ spa: { enabled: true } }), react(), tailwindcss()],
+  plugins: [
+    tanstackStart({
+      pages: [{ path: '/', prerender: { outputPath: '/_shell', autoSubfolderIndex: false } }],
+      prerender: { enabled: true, autoStaticPathsDiscovery: false, crawlLinks: false },
+    }),
+    react(),
+    tailwindcss(),
+  ],
   server: {
     port: 3000,
     strictPort: true,

@@ -4,7 +4,7 @@
 
 ### Added
 
-- Dark sandbox inventory, searchable agent kits, and a launch drawer built with UI SDK and Tailwind CSS.
+- Dark sandbox inventory, searchable agent kits with copyable CLI commands, and a dedicated launch page with a live run summary built with UI SDK and Tailwind CSS.
 - On-demand interactive browser terminal with detach and reconnect controls.
 
 - Docker-style sandbox run timers with stop or delete on expiry, workspace-retaining stop/start on supported gateways, and separate active and stored quotas.
@@ -27,6 +27,7 @@
 
 ### Changed
 
+- Loaded UI SDK defaults through the global Tailwind stylesheet.
 - The launcher and inventory read compute, time, and quota limits from the Rust API.
 - Interactive terminals send keepalive pings and distinguish OpenShell failures from clean exits.
 

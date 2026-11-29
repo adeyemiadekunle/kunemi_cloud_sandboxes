@@ -4,13 +4,13 @@ import { createFileRoute } from '@tanstack/react-router'
 import {
   ArrowUpRight,
   Box,
+  Boxes,
   ChevronRight,
   CircleHelp,
   CreditCard,
   Layers3,
   LogOut,
   Plus,
-  SquareTerminal,
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, type Account, type Sandbox, type SandboxConfig } from '../api'
@@ -53,6 +53,8 @@ function Dashboard() {
   })
   const sandboxes = inventory.data ?? []
   const [launchProfile, setLaunchProfile] = useState<string | null>(null)
+  const launching =
+    launchProfile !== null && Boolean(account?.subscribed && limits && sandboxProfiles.length)
   const [register, setRegister] = useState(false)
   const [tab, setTab] = useState<'sandboxes' | 'kits' | 'billing' | 'connect'>('sandboxes')
   const mutation = useMutation({ mutationFn: (action: () => Promise<void>) => action() })
@@ -83,6 +85,7 @@ function Dashboard() {
 
   const changeTab = (next: typeof tab) => {
     setTab(next)
+    setLaunchProfile(null)
     mutation.reset()
   }
 
@@ -165,7 +168,8 @@ function Dashboard() {
         <Brand />
         <nav aria-label="Workspace">
           <Button
-            className="nav-launch"
+            className={`nav-launch${launching ? ' active' : ''}`}
+            aria-current={launching ? 'page' : undefined}
             disabled={busy || !account.subscribed || !sandboxProfiles.length || !limits}
             onClick={() => {
               changeTab('sandboxes')
@@ -175,13 +179,18 @@ function Dashboard() {
             <Plus size={18} /> New
           </Button>
           <Button
-            className={tab === 'sandboxes' ? 'active' : ''}
+            className={!launching && tab === 'sandboxes' ? 'active' : ''}
+            aria-current={!launching && tab === 'sandboxes' ? 'page' : undefined}
             onClick={() => changeTab('sandboxes')}
           >
             <Box size={18} />
             Sandboxes
           </Button>
-          <Button className={tab === 'kits' ? 'active' : ''} onClick={() => changeTab('kits')}>
+          <Button
+            className={!launching && tab === 'kits' ? 'active' : ''}
+            aria-current={!launching && tab === 'kits' ? 'page' : undefined}
+            onClick={() => changeTab('kits')}
+          >
             <Layers3 size={18} />
             Agent kits
           </Button>
@@ -225,16 +234,18 @@ function Dashboard() {
       <main className="content">
         <div className="crumb">
           Workspace <ChevronRight size={14} />{' '}
-          {tab === 'connect'
-            ? 'Connection guide'
-            : tab === 'billing'
-              ? 'Billing'
-              : tab === 'kits'
-                ? 'Agent kits'
-                : 'Sandboxes'}
+          {launching
+            ? 'New sandbox'
+            : tab === 'connect'
+              ? 'Connection guide'
+              : tab === 'billing'
+                ? 'Billing'
+                : tab === 'kits'
+                  ? 'Agent kits'
+                  : 'Sandboxes'}
           {account.demo && <span className="demo">Demo mode</span>}
         </div>
-        {error && (
+        {error && (!launching || error !== mutation.error?.message) && (
           <p role="alert" className="error">
             {error}
           </p>
@@ -352,7 +363,7 @@ function Brand() {
   return (
     <div className="brand">
       <span>
-        <SquareTerminal size={21} />
+        <Boxes size={21} aria-hidden="true" />
       </span>
       Kunemi Cloud
     </div>
