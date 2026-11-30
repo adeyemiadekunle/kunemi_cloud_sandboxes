@@ -101,10 +101,17 @@ with tempfile.TemporaryDirectory() as directory:
             profiles = kunemi("profiles").stdout
             assert "opencode\tOpenCode" in profiles
             assert "antigravity\tAntigravity" in profiles
+            cookie = json.loads(session.read_text())["cookie"]
+            assert kunemi("launch", "CLI smoke", "--profile", "opencode", check=False).returncode == 1
+            status, result = api(
+                3127, "PUT", "/api/secrets",
+                {"Origin": origin, "Content-Type": "application/json", "Cookie": cookie},
+                json.dumps({"name": "OPENAI_API_KEY", "value": "sk-cli-smoke-test-key"}),
+            )
+            assert status == 200, result
             sandbox = kunemi("launch", "CLI smoke", "--profile", "opencode").stdout.strip()
             assert re.fullmatch(r"cloud-[a-f0-9]{24}", sandbox)
             assert "ready\topencode\tCLI smoke" in kunemi("list").stdout
-            cookie = json.loads(session.read_text())["cookie"]
             handshake = {
                 "Connection": "Upgrade",
                 "Upgrade": "websocket",
