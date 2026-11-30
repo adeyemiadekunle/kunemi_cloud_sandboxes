@@ -104,9 +104,9 @@ with tempfile.TemporaryDirectory() as directory:
             cookie = json.loads(session.read_text())["cookie"]
             assert kunemi("launch", "CLI smoke", "--profile", "opencode", check=False).returncode == 1
             status, result = api(
-                3127, "PUT", "/api/secrets",
+                3127, "PUT", "/api/secrets/OPENAI_API_KEY",
                 {"Origin": origin, "Content-Type": "application/json", "Cookie": cookie},
-                json.dumps({"name": "OPENAI_API_KEY", "value": "sk-cli-smoke-test-key"}),
+                json.dumps({"value": "sk-cli-smoke-test-key"}),
             )
             assert status == 200, result
             sandbox = kunemi("launch", "CLI smoke", "--profile", "opencode").stdout.strip()
