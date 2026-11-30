@@ -922,7 +922,7 @@ async fn reconcile(app: &App) -> Result<()> {
                     "if [ -n \"$GITHUB_TOKEN\" ]; then git config --global credential.helper '!f() { echo \"username=x-access-token\"; echo \"password=$GITHUB_TOKEN\"; }; f'; fi".to_owned(),
                 );
                 boot_steps.push(
-                    "if [ -n \"$KUNEMI_REPO_URL\" ] && command -v git >/dev/null 2>&1; then git clone --depth 1 \"$KUNEMI_REPO_URL\" /sandbox/repo || true; fi".to_owned(),
+                    "if [ -n \"$KUNEMI_REPO_URL\" ] && [ ! -d /sandbox/repo ] && command -v git >/dev/null 2>&1; then git clone --depth 1 \"$KUNEMI_REPO_URL\" /sandbox/repo || true; fi".to_owned(),
                 );
             }
             boot_steps.push(format!("exec sleep {watchdog}"));
