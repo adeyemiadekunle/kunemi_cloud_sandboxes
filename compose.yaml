@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: kunemi_cloud_sandboxes
       POSTGRES_PASSWORD: kunemi_cloud_sandboxes
     ports:
-      - '127.0.0.1:5432:5432'
+      - '127.0.0.1:${POSTGRES_PORT:-5433}:5432'
     volumes:
       - kunemi_cloud_sandboxes-postgres:/var/lib/postgresql/data
     healthcheck:
@@ -14,6 +14,92 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+
+  sandbox-shell:
+    image: kunemi-sandbox-shell:local
+    build: ./images/shell
+    entrypoint: ['true']
+    restart: 'no'
+
+  sandbox-claude:
+    image: kunemi-sandbox-claude:local
+    build: ./images/claude
+    entrypoint: ['true']
+    restart: 'no'
+
+  sandbox-codex:
+    image: kunemi-sandbox-codex:local
+    build: ./images/codex
+    entrypoint: ['true']
+    restart: 'no'
+
+  sandbox-opencode:
+    image: kunemi-sandbox-opencode:local
+    build:
+      context: ./images/opencode
+      platforms:
+        - linux/amd64
+    platform: linux/amd64
+    entrypoint: ['true']
+    restart: 'no'
+
+  sandbox-antigravity:
+    image: kunemi-sandbox-antigravity:local
+    build:
+      context: ./images/antigravity
+      platforms:
+        - linux/amd64
+    platform: linux/amd64
+    entrypoint: ['true']
+    restart: 'no'
+
+  app:
+    build: .
+    user: '0:0'
+    depends_on:
+      db:
+        condition: service_healthy
+      sandbox-shell:
+        condition: service_completed_successfully
+      sandbox-claude:
+        condition: service_completed_successfully
+      sandbox-codex:
+        condition: service_completed_successfully
+      sandbox-opencode:
+        condition: service_completed_successfully
+      sandbox-antigravity:
+        condition: service_completed_successfully
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      APP_MODE: ${APP_MODE:-docker}
+      APP_ORIGIN: ${APP_ORIGIN:-http://127.0.0.1:3000}
+      APP_BIND: 0.0.0.0:3000
+      APP_SERVE_WEB: 'true'
+      APP_WEB_DIR: /app/web
+      DATABASE_URL: postgresql://kunemi_cloud_sandboxes:kunemi_cloud_sandboxes@db:5432/kunemi_cloud_sandboxes
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-}
+      DOCKER_SANDBOX_IMAGE: ${DOCKER_SANDBOX_IMAGE:-kunemi-sandbox-shell:local}
+      REGISTRATION_CODE: ${REGISTRATION_CODE:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      OPENSHELL_BIN: ${OPENSHELL_BIN:-openshell}
+      OPENSHELL_POLICY: ${OPENSHELL_POLICY:-}
+      OPENSHELL_RETAIN_WORKSPACE: ${OPENSHELL_RETAIN_WORKSPACE:-false}
+      OPENSHELL_IMAGE: ${OPENSHELL_IMAGE:-kunemi-sandbox-shell:local}
+      OPENSHELL_CODEX_IMAGE: ${OPENSHELL_CODEX_IMAGE:-kunemi-sandbox-codex:local}
+      OPENSHELL_CLAUDE_IMAGE: ${OPENSHELL_CLAUDE_IMAGE:-kunemi-sandbox-claude:local}
+      OPENSHELL_OPENCODE_IMAGE: ${OPENSHELL_OPENCODE_IMAGE:-kunemi-sandbox-opencode:local}
+      OPENSHELL_ANTIGRAVITY_IMAGE: ${OPENSHELL_ANTIGRAVITY_IMAGE:-kunemi-sandbox-antigravity:local}
+    ports:
+      - '127.0.0.1:3000:3000'
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD-SHELL, 'curl -fsS http://127.0.0.1:3000/api/health || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
 volumes:
   kunemi_cloud_sandboxes-postgres:

@@ -39,6 +39,11 @@ test('a customer can register, launch, connect, delete and sign back in', async 
   await launcher.getByRole('radio', { name: 'Custom' }).click()
   await launcher.getByLabel('Hours (1–24)').fill('2')
   await expect(launcher.getByRole('region', { name: 'Run summary' })).toContainText('2 hours')
+  await expect(launcher.getByRole('button', { name: 'Launch', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'your Gemini API key' }).click()
+  await page.getByLabel('GEMINI_API_KEY').fill('test-gemini-key-123456')
+  await page.getByRole('button', { name: 'Save key' }).click()
+  await expect(launcher.getByRole('button', { name: 'Launch', exact: true })).toBeEnabled()
   await launcher.getByRole('button', { name: 'Launch', exact: true }).click()
   await expect(page.getByText('Antigravity · Stops at', { exact: false })).toBeVisible()
   await page.reload()
@@ -64,7 +69,7 @@ test('a customer can register, launch, connect, delete and sign back in', async 
 
   page.once('dialog', (dialog) => dialog.accept())
   await page.getByRole('button', { name: 'Stop', exact: true }).click()
-  await expect(page.getByText('Stopped', { exact: true })).toBeVisible()
+  await expect(page.getByText('Sleeping', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Start', exact: true }).click()
   await expect(page.getByRole('tab', { name: 'Terminal', exact: true })).toBeEnabled()
 

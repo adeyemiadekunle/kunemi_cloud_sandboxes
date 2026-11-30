@@ -88,7 +88,7 @@ pub async fn register(State(app): State<App>, Json(input): Json<Credentials>) ->
             "Enter a valid email and a password of 12 to 128 bytes",
         ));
     }
-    if !app.0.demo && hash(&input.code) != hash(&app.0.invite) {
+    if !app.0.demo && !app.0.docker && hash(&input.code) != hash(&app.0.invite) {
         return Err(Error(StatusCode::FORBIDDEN, "Registration code is invalid"));
     }
     let permit = PASSWORD_SLOTS
@@ -107,7 +107,7 @@ pub async fn register(State(app): State<App>, Json(input): Json<Credentials>) ->
     let id = token();
     let mut tx = app.db().begin().await?;
     let inserted = sqlx::query("INSERT INTO users (id,email,password,subscribed) VALUES ($1,$2,$3,$4) ON CONFLICT(email) DO NOTHING")
-        .bind(&id).bind(email).bind(password).bind(app.0.demo).execute(&mut *tx).await?;
+        .bind(&id).bind(email).bind(password).bind(app.0.demo || app.0.docker).execute(&mut *tx).await?;
     if inserted.rows_affected() == 0 {
         return Err(Error(StatusCode::CONFLICT, "Email is already registered"));
     }

@@ -18,13 +18,14 @@ async fn demo(db: PgPool) -> (App, Router) {
         db,
         origin: ORIGIN.into(),
         demo: true,
+        docker: false,
         invite: String::new(),
         stripe: None,
         billing_lock: tokio::sync::Mutex::new(()),
         sandbox_slots: tokio::sync::Semaphore::new(8),
         policy: String::new(),
         retain_workspace: true,
-        profiles: sandbox::load_profiles(true).unwrap(),
+        profiles: sandbox::load_profiles(true, false).unwrap(),
         cli: String::new(),
     }));
     (app.clone(), api_router(app))
@@ -305,6 +306,18 @@ async fn sandbox_profile_must_be_available_and_is_saved(db: PgPool) {
     };
     let (status, _, _) = launch("unavailable").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = launch("antigravity").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(
+        &api,
+        Method::PUT,
+        "/api/secrets/GEMINI_API_KEY",
+        Some(&cookie),
+        Some(ORIGIN),
+        json!({"value":"test-gemini-secret-123456"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let (status, _, created) = launch("antigravity").await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(created["profile"], "antigravity");

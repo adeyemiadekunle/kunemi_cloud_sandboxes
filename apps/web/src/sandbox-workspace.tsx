@@ -1,5 +1,15 @@
-import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Button } from '@ui-sdk/react/button'
+import { Input } from '@ui-sdk/react/input'
+import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectItemIndicator,
+  SelectTrigger,
+  SelectValue,
+} from '@ui-sdk/react/select'
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
@@ -7,37 +17,43 @@ import {
   ArrowRight,
   ArrowUpRight,
   Box,
-  Braces,
-  Code2,
+  Check,
+  ChevronDown,
   Copy,
   Layers3,
-  Orbit,
   Plus,
   Search,
-  Sparkles,
-  SquareTerminal,
   Trash2,
 } from 'lucide-react'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   api,
   type Account,
+  type ComputeTier,
   type Output,
   type Sandbox,
   type SandboxLimits,
   type SandboxProfile,
+  type SecretSummary,
 } from './api'
+import { KitIcon } from './kit-icons'
 
 const SandboxLauncher = lazy(() => import('./sandbox-launcher'))
 const BrowserTerminal = lazy(() => import('./browser-terminal'))
 
 const kits = {
-  shell: { icon: SquareTerminal, description: 'A Linux shell for bringing your own tools.' },
-  codex: { icon: Code2, description: 'Run OpenAI Codex in an isolated workspace.' },
-  claude: { icon: Sparkles, description: 'Run Anthropic Claude Code in an isolated workspace.' },
-  opencode: { icon: Braces, description: 'Run OpenCode with the model provider you configure.' },
-  antigravity: { icon: Orbit, description: 'Run Google Antigravity CLI (agy).' },
+  shell: { description: 'A Linux shell for bringing your own tools.' },
+  codex: { description: 'Run OpenAI Codex in an isolated workspace.' },
+  claude: { description: 'Run Anthropic Claude Code in an isolated workspace.' },
+  opencode: { description: 'Run OpenCode with the model provider you configure.' },
+  antigravity: { description: 'Run Google Antigravity CLI (agy).' },
 }
+
+const statusOptions = [
+  { value: 'all', label: 'All statuses' },
+  { value: 'active', label: 'Active' },
+  { value: 'stopped', label: 'Sleeping' },
+]
 
 function kitInfo(id: string) {
   return kits[id as keyof typeof kits] ?? kits.shell
@@ -49,12 +65,13 @@ function active(sandbox: Sandbox) {
 
 function statusLabel(state: string) {
   if (state === 'ready') return 'Running'
+  if (state === 'stopped') return 'Sleeping'
   if (state === 'unknown') return 'Unconfirmed'
   return state.charAt(0).toUpperCase() + state.slice(1)
 }
 
 function deadline(sandbox: Sandbox) {
-  if (sandbox.state === 'stopped') return 'Workspace saved'
+  if (sandbox.state === 'stopped') return 'Sleeping · files saved'
   if (sandbox.expires <= 0) return '—'
   const time = new Date(sandbox.expires * 1000).toLocaleString([], {
     month: 'short',
@@ -72,8 +89,12 @@ type WorkspaceProps = {
   account: Account
   profiles: SandboxProfile[]
   sandboxes: Sandbox[]
+  secrets: SecretSummary[]
+  enabledMcpCount: number
+  openMcp: () => void
   canStop: boolean
   limits?: SandboxLimits
+  computeTiers: ComputeTier[]
   busy: boolean
   loading: boolean
   error?: string
@@ -90,8 +111,12 @@ export function SandboxWorkspace({
   account,
   profiles,
   sandboxes,
+  secrets,
+  enabledMcpCount,
+  openMcp,
   canStop,
   limits,
+  computeTiers,
   busy,
   loading,
   error,
@@ -103,6 +128,7 @@ export function SandboxWorkspace({
   const queryClient = useQueryClient()
   const queryKey = ['sandboxes', account.email]
   const [selectedId, setSelectedId] = useState('')
+  const [pendingTerminalId, setPendingTerminalId] = useState('')
   const [mode, setMode] = useState<'overview' | 'terminal' | 'command'>('overview')
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
@@ -111,6 +137,14 @@ export function SandboxWorkspace({
   const selected = sandboxes.find((sandbox) => sandbox.id === selectedId)
   const canConnect = selected?.state === 'ready' && account.subscribed
   const shownMode = canConnect ? mode : 'overview'
+
+  useEffect(() => {
+    if (pendingTerminalId && selected?.id === pendingTerminalId && selected.state === 'ready') {
+      setMode('terminal')
+      setPendingTerminalId('')
+    }
+  }, [pendingTerminalId, selected?.id, selected?.state])
+  const activeCount = sandboxes.filter(active).length
   const visible = sandboxes.filter((sandbox) => {
     const text = `${sandbox.label} ${sandbox.profile} ${sandbox.id}`.toLowerCase()
     return (
@@ -129,6 +163,16 @@ export function SandboxWorkspace({
   function openSandbox(id: string, nextMode: typeof mode) {
     setSelectedId(id)
     setMode(nextMode)
+    if (!id) setPendingTerminalId('')
+  }
+
+  function wakeAndConnect(sandbox: Sandbox) {
+    openSandbox(sandbox.id, 'overview')
+    setPendingTerminalId(sandbox.id)
+    perform(async () => {
+      await api(`/sandboxes/${sandbox.id}/start`, 'POST')
+      await queryClient.invalidateQueries({ queryKey })
+    })
   }
 
   function openLauncher(id: string) {
@@ -168,11 +212,15 @@ export function SandboxWorkspace({
       <Suspense fallback={<p role="status">Loading launcher…</p>}>
         <SandboxLauncher
           key={launchProfile}
-          kitIcon={(id) => kitInfo(id).icon}
+          accountEmail={account.email}
+          secrets={secrets}
+          enabledMcpCount={enabledMcpCount}
+          openMcp={openMcp}
           initialProfile={launchProfile}
           profiles={profiles}
           canStop={canStop}
           limits={limits}
+          computeTiers={computeTiers}
           busy={busy}
           error={error}
           cancel={() => {
@@ -186,6 +234,8 @@ export function SandboxWorkspace({
               const sandbox = await api<Sandbox>('/sandboxes', 'POST', {
                 label: fields.get('label'),
                 profile: fields.get('profile'),
+                repo_url: fields.get('repo_url') || undefined,
+                compute: fields.get('compute') || undefined,
                 ttl_hours: Number(
                   fields.get('duration') === 'custom'
                     ? fields.get('ttl_hours')
@@ -209,6 +259,8 @@ export function SandboxWorkspace({
     )
   }
 
+  const starterPrompt = 'kunemi launch my-workspace --profile claude --attach'
+
   return (
     <>
       {!account.subscribed && (
@@ -225,41 +277,62 @@ export function SandboxWorkspace({
           <header className="page-heading">
             <div>
               <h1>Agent kits</h1>
-              <p>Choose an agent or a shell to start a new sandbox.</p>
+              <p>Curated coding-agent kits ready to launch in a Kunemi Cloud Sandbox.</p>
             </div>
           </header>
+          <div className="kit-prompt-bar">
+            <code>{starterPrompt}</code>
+            <Button
+              className="icon-button"
+              aria-label="Copy quickstart CLI command"
+              onClick={() => {
+                setCopiedKit('')
+                perform(async () => {
+                  await navigator.clipboard.writeText(starterPrompt)
+                  setCopiedKit('__prompt__')
+                })
+              }}
+            >
+              {copiedKit === '__prompt__' ? 'Copied' : <Copy size={14} />}
+            </Button>
+          </div>
           <div className="kit-toolbar">
             <label className="search-field">
-              <Search size={16} aria-hidden="true" />
-              <input
+              <Search size={15} aria-hidden="true" />
+              <Input
                 aria-label="Search agent kits"
-                placeholder="Search agent kits"
+                placeholder="Search kits…"
                 value={kitSearch}
                 onChange={(event) => setKitSearch(event.target.value)}
               />
             </label>
-            <span>{visibleKits.length} available</span>
+            <span className="kit-count">{visibleKits.length} available</span>
           </div>
           <div className="kit-grid">
             {visibleKits.map(({ id, label }) => {
-              const { icon: Icon, description } = kitInfo(id)
+              const { description } = kitInfo(id)
               const command = `kunemi launch my-workspace --profile ${id} --attach`
               return (
                 <article key={id} className="panel kit-card">
-                  <span className={`kit-icon ${id}`}>
-                    <Icon size={22} />
-                  </span>
-                  <div>
-                    <h2>{label}</h2>
-                    <p>{description}</p>
+                  <div className="kit-card-top">
+                    <div className="kit-card-identity">
+                      <span className={`kit-icon ${id}`}>
+                        <KitIcon id={id} size={20} />
+                      </span>
+                      <div className="kit-card-title">
+                        <h2>{label}</h2>
+                        <span className="kit-version">v2</span>
+                      </div>
+                    </div>
+                    <Button
+                      className="secondary"
+                      disabled={!canLaunch}
+                      onClick={() => openLauncher(id)}
+                    >
+                      Configure <ArrowRight size={14} />
+                    </Button>
                   </div>
-                  <Button
-                    className="secondary"
-                    disabled={!canLaunch}
-                    onClick={() => openLauncher(id)}
-                  >
-                    Configure <ArrowRight size={15} />
-                  </Button>
+                  <p>{description}</p>
                   <div className="kit-command">
                     <code>{command}</code>
                     <Button
@@ -273,7 +346,7 @@ export function SandboxWorkspace({
                         })
                       }}
                     >
-                      {copiedKit === id ? 'Copied' : <Copy size={15} />}
+                      {copiedKit === id ? 'Copied' : <Copy size={14} />}
                     </Button>
                   </div>
                 </article>
@@ -343,18 +416,42 @@ export function SandboxWorkspace({
                     disabled={busy || selected.state === 'deleting'}
                     onClick={() => remove(selected)}
                   >
-                    <Trash2 size={16} />
+                    <Trash2 size={15} />
                   </Button>
                 </div>
               </div>
               <TabsPanel value="overview" className="workspace-meta">
-                {selected.state === 'stopped' && (
-                  <p>Start this sandbox to open a fresh shell in its saved workspace.</p>
-                )}
-                {selected.state === 'ready' && (
-                  <p>Connect from your terminal with the Kunemi CLI.</p>
-                )}
-                {selected.state !== 'ready' && selected.state !== 'stopped' && (
+                {pendingTerminalId === selected.id && selected.state !== 'ready' ? (
+                  <p role="status">
+                    Waking sandbox… files and agent history are preserved. Terminal will open
+                    automatically.
+                  </p>
+                ) : selected.state === 'stopped' ? (
+                  <>
+                    <p>
+                      This sandbox is sleeping with your <code>/sandbox</code> files and agent
+                      history saved. Wake it to reconnect right where you left off.
+                    </p>
+                    {canStop && (
+                      <div className="actions mt-3">
+                        <Button
+                          className="primary"
+                          disabled={busy || !account.subscribed}
+                          onClick={() => wakeAndConnect(selected)}
+                        >
+                          Wake &amp; Connect <ArrowUpRight size={14} />
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                ) : selected.state === 'ready' ? (
+                  <p>
+                    Connect from the Terminal tab or your local CLI.
+                    {selected.idle_timeout_seconds && selected.idle_timeout_seconds > 0
+                      ? ` Auto-sleeps after ${Math.round(selected.idle_timeout_seconds / 60)} min idle while keeping files saved.`
+                      : ''}
+                  </p>
+                ) : (
                   <p>Current state: {statusLabel(selected.state)}.</p>
                 )}
                 <code>kunemi attach {selected.id}</code>
@@ -388,59 +485,101 @@ export function SandboxWorkspace({
           <header className="page-heading">
             <div>
               <h1>Sandboxes</h1>
-              <p>Launch and manage isolated workspaces for your coding agents.</p>
+              <p>Where your work runs — the cloud computers your agents and tools spin up.</p>
             </div>
             <Button
-              className="primary"
+              className="secondary"
               disabled={!canLaunch || profiles.length === 0}
               onClick={() => openLauncher(profiles[0].id)}
             >
-              <Plus size={17} /> New sandbox
+              <Plus size={16} /> New sandbox
             </Button>
           </header>
           <div className="capacity-grid" aria-label="Sandbox capacity">
             <div className="panel capacity">
-              <Activity size={19} />
-              <div>
-                <span>Active compute</span>
-                <strong>
-                  {sandboxes.filter(active).length}
+              <div className="capacity-header">
+                <span className="capacity-title">
+                  <Activity size={16} /> Active compute
+                </span>
+                <strong className="capacity-count">
+                  {activeCount}
                   {limits && <small> / {limits.active_per_account}</small>}
                 </strong>
               </div>
+              <Meter
+                className="capacity-meter"
+                aria-label="Active compute quota"
+                value={activeCount}
+                min={0}
+                max={limits?.active_per_account || 1}
+              >
+                <MeterTrack>
+                  <MeterIndicator />
+                </MeterTrack>
+              </Meter>
             </div>
             <div className="panel capacity">
-              <Layers3 size={19} />
-              <div>
-                <span>Stored sandboxes</span>
-                <strong>
+              <div className="capacity-header">
+                <span className="capacity-title">
+                  <Layers3 size={16} /> Stored sandboxes
+                </span>
+                <strong className="capacity-count">
                   {sandboxes.length}
                   {limits && <small> / {limits.stored_per_account}</small>}
                 </strong>
               </div>
+              <Meter
+                className="capacity-meter"
+                aria-label="Stored sandboxes quota"
+                value={sandboxes.length}
+                min={0}
+                max={limits?.stored_per_account || 1}
+              >
+                <MeterTrack>
+                  <MeterIndicator />
+                </MeterTrack>
+              </Meter>
             </div>
           </div>
-          <section className="panel inventory" aria-label="Sandbox inventory">
+          <section
+            className={`panel inventory${!loading && sandboxes.length === 0 ? ' inventory-empty-shell' : ''}`}
+            aria-label="Sandbox inventory"
+          >
             {sandboxes.length > 0 && (
               <div className="inventory-toolbar">
                 <label className="search-field">
-                  <Search size={16} aria-hidden="true" />
-                  <input
+                  <Search size={15} aria-hidden="true" />
+                  <Input
                     aria-label="Search sandboxes"
-                    placeholder="Search sandboxes"
+                    placeholder="Search sandboxes…"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                   />
                 </label>
-                <select
-                  aria-label="Sandbox status"
+                <Select
+                  items={statusOptions}
                   value={filter}
-                  onChange={(event) => setFilter(event.target.value)}
+                  onValueChange={(value) => value && setFilter(value)}
                 >
-                  <option value="all">All statuses</option>
-                  <option value="active">Active</option>
-                  <option value="stopped">Stopped</option>
-                </select>
+                  <SelectTrigger className="status-select-trigger" aria-label="Sandbox status">
+                    <SelectValue />
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </SelectTrigger>
+                  <SelectContent className="status-select-content">
+                    {statusOptions.map((option) => (
+                      <SelectItem
+                        className="status-select-item"
+                        key={option.value}
+                        value={option.value}
+                      >
+                        {option.label}
+                        <SelectItemIndicator>
+                          <Check size={14} />
+                        </SelectItemIndicator>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             )}
             {loading ? (
@@ -450,7 +589,7 @@ export function SandboxWorkspace({
             ) : sandboxes.length === 0 ? (
               <div className="empty inventory-empty">
                 <span className="empty-mark">
-                  <Box size={28} />
+                  <Box size={24} />
                 </span>
                 <h2>No sandboxes yet</h2>
                 <p>Launch from an agent kit or start with a shell.</p>
@@ -460,10 +599,10 @@ export function SandboxWorkspace({
                     disabled={!canLaunch || profiles.length === 0}
                     onClick={() => openLauncher(profiles[0].id)}
                   >
-                    <Plus size={16} /> New sandbox
+                    <Plus size={15} /> New sandbox
                   </Button>
                   <Button className="secondary" onClick={() => goTo('kits')}>
-                    Browse agent kits <ArrowRight size={15} />
+                    Browse agent kits <ArrowRight size={14} />
                   </Button>
                 </div>
               </div>
@@ -479,56 +618,51 @@ export function SandboxWorkspace({
                   <span>Runtime</span>
                   <span />
                 </div>
-                {visible.map((sandbox) => {
-                  const Icon = kitInfo(sandbox.profile).icon
-                  return (
-                    <div className="inventory-row" key={sandbox.id}>
-                      <Button
-                        className="sandbox-name"
-                        onClick={() => openSandbox(sandbox.id, 'overview')}
-                      >
-                        <span className={`kit-icon ${sandbox.profile}`}>
-                          <Icon size={18} />
-                        </span>
-                        <span>
-                          <strong>{sandbox.label}</strong>
-                          <small>{profileLabel(sandbox.profile)}</small>
-                        </span>
-                      </Button>
-                      <span className={`status ${sandbox.state}`}>
-                        {statusLabel(sandbox.state)}
+                {visible.map((sandbox) => (
+                  <div className="inventory-row" key={sandbox.id}>
+                    <Button
+                      className="sandbox-name"
+                      onClick={() => openSandbox(sandbox.id, 'overview')}
+                    >
+                      <span className={`kit-icon ${sandbox.profile}`}>
+                        <KitIcon id={sandbox.profile} size={17} />
                       </span>
-                      <span className="inventory-deadline">{deadline(sandbox)}</span>
-                      <div className="sandbox-controls">
-                        {canStop && sandbox.state === 'stopped' ? (
-                          <Button
-                            className="secondary"
-                            disabled={busy || !account.subscribed}
-                            onClick={() => changeRuntime(sandbox, 'start')}
-                          >
-                            Start
-                          </Button>
-                        ) : (
-                          <Button
-                            className="secondary"
-                            disabled={busy || sandbox.state !== 'ready' || !account.subscribed}
-                            onClick={() => openSandbox(sandbox.id, 'terminal')}
-                          >
-                            Connect <ArrowUpRight size={15} />
-                          </Button>
-                        )}
+                      <span>
+                        <strong>{sandbox.label}</strong>
+                        <small>{profileLabel(sandbox.profile)}</small>
+                      </span>
+                    </Button>
+                    <span className={`status ${sandbox.state}`}>{statusLabel(sandbox.state)}</span>
+                    <span className="inventory-deadline">{deadline(sandbox)}</span>
+                    <div className="sandbox-controls">
+                      {canStop && sandbox.state === 'stopped' ? (
                         <Button
-                          className="icon-button"
-                          aria-label={`Delete ${sandbox.label}`}
-                          disabled={busy || sandbox.state === 'deleting'}
-                          onClick={() => remove(sandbox)}
+                          className="secondary"
+                          disabled={busy || !account.subscribed}
+                          onClick={() => wakeAndConnect(sandbox)}
                         >
-                          <Trash2 size={16} />
+                          Wake &amp; Connect <ArrowUpRight size={14} />
                         </Button>
-                      </div>
+                      ) : (
+                        <Button
+                          className="secondary"
+                          disabled={busy || sandbox.state !== 'ready' || !account.subscribed}
+                          onClick={() => openSandbox(sandbox.id, 'terminal')}
+                        >
+                          Connect <ArrowUpRight size={14} />
+                        </Button>
+                      )}
+                      <Button
+                        className="icon-button"
+                        aria-label={`Delete ${sandbox.label}`}
+                        disabled={busy || sandbox.state === 'deleting'}
+                        onClick={() => remove(sandbox)}
+                      >
+                        <Trash2 size={15} />
+                      </Button>
                     </div>
-                  )
-                })}
+                  </div>
+                ))}
               </>
             )}
           </section>
@@ -573,7 +707,7 @@ function CommandConsole({
           })
         }}
       >
-        <input
+        <Input
           name="command"
           aria-label="Shell command"
           placeholder="Enter a command"

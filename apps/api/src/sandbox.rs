@@ -6,8 +6,9 @@ use tokio::{
 };
 
 const SHELL: &str = "shell";
-const SANDBOX_COLUMNS: &str = "id,label,state,expires,profile,ttl_seconds,on_timeout";
+const SANDBOX_COLUMNS: &str = "id,label,state,expires,profile,ttl_seconds,on_timeout,last_activity,idle_timeout_seconds,repo_url,compute_tier,vcpus,memory_mib";
 const RUNTIME_DEADLINE_GRACE: i64 = 300;
+const DEFAULT_IDLE_TIMEOUT_SECONDS: i64 = 1800;
 const GLOBAL_ACTIVE_LIMIT: i64 = 32;
 const GLOBAL_STORED_LIMIT: i64 = 128;
 
@@ -36,6 +37,7 @@ pub(crate) const PRIVATE_ENV: &[&str] = &[
     "STRIPE_WEBHOOK_SECRET",
     "REGISTRATION_CODE",
     "DATABASE_URL",
+    "SECRETS_ENCRYPTION_KEY",
 ];
 
 #[derive(Serialize)]
@@ -46,8 +48,9 @@ pub struct Profile {
     image: Option<String>,
 }
 
-pub fn load_profiles(demo: bool) -> std::result::Result<Vec<Profile>, String> {
+pub fn load_profiles(demo: bool, docker: bool) -> std::result::Result<Vec<Profile>, String> {
     let mut profiles = Vec::new();
+    let default_docker_image = setting("DOCKER_SANDBOX_IMAGE", "node:22-bookworm-slim");
     for (id, label, variable) in [
         (SHELL, "Shell", "OPENSHELL_IMAGE"),
         ("codex", "Codex", "OPENSHELL_CODEX_IMAGE"),
@@ -57,6 +60,13 @@ pub fn load_profiles(demo: bool) -> std::result::Result<Vec<Profile>, String> {
     ] {
         let image = if demo {
             None
+        } else if docker {
+            let override_img = setting(variable, "");
+            Some(if override_img.is_empty() {
+                default_docker_image.clone()
+            } else {
+                override_img
+            })
         } else {
             let image = setting(variable, "");
             if image.is_empty() && id != SHELL {
@@ -81,12 +91,54 @@ pub fn load_profiles(demo: bool) -> std::result::Result<Vec<Profile>, String> {
     Ok(profiles)
 }
 
+#[derive(Serialize)]
+struct ComputeTier {
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    vcpus: u8,
+    memory_mib: u16,
+}
+
+const COMPUTE_TIERS: &[ComputeTier] = &[
+    ComputeTier {
+        id: "micro",
+        label: "Micro",
+        description: "Quick scripts and small experiments",
+        vcpus: 1,
+        memory_mib: 512,
+    },
+    ComputeTier {
+        id: "small",
+        label: "Small",
+        description: "Light coding tasks",
+        vcpus: 2,
+        memory_mib: 2048,
+    },
+    ComputeTier {
+        id: "medium",
+        label: "Medium",
+        description: "Good for most tasks",
+        vcpus: 4,
+        memory_mib: 4096,
+    },
+    ComputeTier {
+        id: "large",
+        label: "Large",
+        description: "Bigger codebases and heavier workflows",
+        vcpus: 8,
+        memory_mib: 8192,
+    },
+];
+
 pub async fn config(State(app): State<App>) -> Json<serde_json::Value> {
     Json(json!({
         "demo": app.0.demo,
+        "registration_code_required": !app.0.demo && !app.0.docker,
         "profiles": app.0.profiles,
         "can_stop": app.0.retain_workspace,
         "sandbox_limits": LIMITS,
+        "compute_tiers": COMPUTE_TIERS,
     }))
 }
 
@@ -96,9 +148,23 @@ pub struct Sandbox {
     label: String,
     state: String,
     pub(crate) expires: i64,
-    profile: String,
+    pub(crate) profile: String,
     ttl_seconds: i64,
     on_timeout: String,
+    last_activity: i64,
+    idle_timeout_seconds: i64,
+    repo_url: String,
+    compute_tier: String,
+    vcpus: i16,
+    memory_mib: i32,
+}
+
+pub(crate) async fn touch_activity(app: &App, id: &str) {
+    let _ = sqlx::query("UPDATE sandboxes SET last_activity=$2 WHERE id=$1")
+        .bind(id)
+        .bind(now())
+        .execute(app.db())
+        .await;
 }
 
 async fn owned(app: &App, user: &auth::User, id: &str) -> Result<Sandbox> {
@@ -139,6 +205,8 @@ pub struct Create {
     profile: Option<String>,
     ttl_hours: Option<u8>,
     on_timeout: Option<TimeoutAction>,
+    repo_url: Option<String>,
+    compute: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,12 +262,58 @@ pub async fn create(
         .iter()
         .find(|profile| profile.id == requested)
         .ok_or(Error::invalid("Sandbox profile is unavailable"))?;
+    let accepted = secrets::accepted_for_profile(profile.id);
+    if (app.0.demo || app.0.docker)
+        && !accepted.is_empty()
+        && !secrets::has_any_secret(&app, &user.id, accepted).await?
+    {
+        return Err(Error::invalid(match profile.id {
+            "claude" => "Save your Anthropic API key in Secrets before launching Claude Code",
+            "codex" => "Save your OpenAI API key in Secrets before launching Codex",
+            "antigravity" => "Save your Gemini API key in Secrets before launching Antigravity",
+            "opencode" => "Save a model provider API key in Secrets before launching OpenCode",
+            _ => "Save the required API key in Secrets before launching this sandbox",
+        }));
+    }
     let label = input.label.trim();
     if label.is_empty() || label.chars().count() > 40 || label.chars().any(char::is_control) {
         return Err(Error::invalid(
             "Use a sandbox name between 1 and 40 characters",
         ));
     }
+    let repo_url = input.repo_url.as_deref().unwrap_or("").trim().to_owned();
+    if !repo_url.is_empty() {
+        let valid_url = repo_url.len() <= 512
+            && !repo_url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            && reqwest::Url::parse(&repo_url)
+                .ok()
+                .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some());
+        if !valid_url {
+            return Err(Error::invalid(
+                "Repository URL must be a valid https:// Git URL",
+            ));
+        }
+    }
+    let (compute_tier, vcpus, memory_mib) = match input.compute.as_deref() {
+        None | Some("") | Some("default") => (
+            "micro".to_owned(),
+            i16::from(LIMITS.vcpus),
+            i32::from(LIMITS.memory_mib),
+        ),
+        Some(requested_tier) => {
+            let tier = COMPUTE_TIERS
+                .iter()
+                .find(|t| t.id == requested_tier)
+                .ok_or(Error::invalid("Compute tier is unavailable"))?;
+            (
+                tier.id.to_owned(),
+                i16::from(tier.vcpus),
+                i32::from(tier.memory_mib),
+            )
+        }
+    };
     let hours = input.ttl_hours.unwrap_or(LIMITS.default_ttl_hours);
     if !(LIMITS.min_ttl_hours..=LIMITS.max_ttl_hours).contains(&hours) {
         return Err(Error::invalid("Run duration is outside the allowed range"));
@@ -223,12 +337,23 @@ pub async fn create(
         0
     };
     let state = if app.0.demo { "ready" } else { "queued" };
+    let idle_timeout_seconds = if app.0.retain_workspace {
+        setting(
+            "SANDBOX_IDLE_TIMEOUT_SECONDS",
+            &DEFAULT_IDLE_TIMEOUT_SECONDS.to_string(),
+        )
+        .parse::<i64>()
+        .unwrap_or(DEFAULT_IDLE_TIMEOUT_SECONDS)
+        .max(0)
+    } else {
+        0
+    };
     let mut tx = app.db().begin().await?;
     lock_capacity(&mut tx).await?;
     claim_capacity(&mut tx, &user.id, true).await?;
     sqlx::query(
-        "INSERT INTO sandboxes (id,owner,label,state,expires,created,profile,image_ref,ttl_seconds,on_timeout)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        "INSERT INTO sandboxes (id,owner,label,state,expires,created,profile,image_ref,ttl_seconds,on_timeout,last_activity,idle_timeout_seconds,repo_url,compute_tier,vcpus,memory_mib)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
     )
     .bind(&id)
     .bind(&user.id)
@@ -240,6 +365,12 @@ pub async fn create(
     .bind(profile.image.as_deref())
     .bind(ttl_seconds)
     .bind(on_timeout)
+    .bind(timestamp)
+    .bind(idle_timeout_seconds)
+    .bind(&repo_url)
+    .bind(&compute_tier)
+    .bind(vcpus)
+    .bind(memory_mib)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -253,6 +384,12 @@ pub async fn create(
             profile: profile.id.into(),
             ttl_seconds,
             on_timeout: on_timeout.into(),
+            last_activity: timestamp,
+            idle_timeout_seconds,
+            repo_url,
+            compute_tier,
+            vcpus,
+            memory_mib,
         }),
     ))
 }
@@ -345,7 +482,7 @@ pub async fn start(
     }
     claim_capacity(&mut tx, &user.id, false).await?;
     let changed = sqlx::query(
-        "UPDATE sandboxes SET state=$2,expires=$3,retry_at=0 WHERE id=$1 AND state='stopped'",
+        "UPDATE sandboxes SET state=$2,expires=$3,last_activity=$4,retry_at=0 WHERE id=$1 AND state='stopped'",
     )
     .bind(&id)
     .bind(if app.0.demo { "ready" } else { "starting" })
@@ -354,6 +491,7 @@ pub async fn start(
     } else {
         0
     })
+    .bind(now())
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -456,6 +594,7 @@ pub async fn exec(
     Json(input): Json<Execution>,
 ) -> Result<Json<serde_json::Value>> {
     let sandbox = ready(&app, &headers, &id).await?;
+    touch_activity(&app, &sandbox.id).await;
     let command = input.command.trim();
     if command.is_empty() || command.len() > 4096 || command.contains('\0') {
         return Err(Error::invalid("Enter a command up to 4096 bytes"));
@@ -471,6 +610,23 @@ pub async fn exec(
             stderr: String::new(),
             exit_code: Some(0)
         })));
+    }
+    if app.0.docker {
+        let output = run(
+            &app,
+            &[
+                "exec",
+                "-w",
+                "/sandbox",
+                &sandbox.id,
+                "/bin/sh",
+                "-c",
+                command,
+            ],
+            25,
+        )
+        .await?;
+        return Ok(Json(json!(output)));
     }
     let output = run(
         &app,
@@ -497,9 +653,13 @@ pub async fn exec(
 #[derive(sqlx::FromRow)]
 struct PendingSandbox {
     id: String,
+    owner: String,
     state: String,
     image_ref: Option<String>,
     ttl_seconds: i64,
+    repo_url: String,
+    vcpus: i16,
+    memory_mib: i32,
 }
 
 async fn pending(app: &App) -> Result<Option<PendingSandbox>> {
@@ -514,16 +674,37 @@ async fn pending(app: &App) -> Result<Option<PendingSandbox>> {
             .bind(timestamp).execute(db).await?;
         sqlx::query("UPDATE sandboxes SET state='stopped',expires=0 WHERE expires>0 AND expires<=$1 AND state='ready'")
             .bind(timestamp).execute(db).await?;
+        sqlx::query(
+            "UPDATE sandboxes SET state='stopped',expires=0
+             WHERE state='ready' AND idle_timeout_seconds>0 AND last_activity>0
+               AND last_activity + idle_timeout_seconds <= $1",
+        )
+        .bind(timestamp)
+        .execute(db)
+        .await?;
         return Ok(None);
     }
     sqlx::query(
         "UPDATE sandboxes SET state=CASE WHEN on_timeout='stop' THEN 'stopping' ELSE 'deleting' END,
              retry_at=0
          WHERE expires>0 AND expires<=$1
-           AND state IN ('ready','unknown','error')"
-    ).bind(timestamp).execute(db).await?;
+           AND state IN ('ready','unknown','error')",
+    )
+    .bind(timestamp)
+    .execute(db)
+    .await?;
+    if app.0.retain_workspace {
+        sqlx::query(
+            "UPDATE sandboxes SET state='stopping',retry_at=0
+             WHERE state='ready' AND idle_timeout_seconds>0 AND last_activity>0
+               AND last_activity + idle_timeout_seconds <= $1",
+        )
+        .bind(timestamp)
+        .execute(db)
+        .await?;
+    }
     Ok(sqlx::query_as(
-        "SELECT id,state,image_ref,ttl_seconds FROM sandboxes
+        "SELECT id,owner,state,image_ref,ttl_seconds,repo_url,vcpus,memory_mib FROM sandboxes
          WHERE state IN ('queued','stopping','starting','deleting') AND retry_at<=$1
          ORDER BY retry_at,created LIMIT 1",
     )
@@ -568,6 +749,25 @@ fn runtime_missing(output: &Output, id: &str) -> bool {
 }
 
 async fn runtime_state(app: &App, id: &str) -> &'static str {
+    if app.0.docker {
+        return match run(app, &["inspect", "--format", "{{.State.Status}}", id], 5).await {
+            Ok(output) if output.exit_code == Some(0) => match output.stdout.trim() {
+                "running" => "ready",
+                "exited" | "created" | "paused" => "stopped",
+                "dead" => "error",
+                _ => "unknown",
+            },
+            Ok(output)
+                if output
+                    .stderr
+                    .to_ascii_lowercase()
+                    .contains("no such object") =>
+            {
+                "missing"
+            }
+            _ => "unknown",
+        };
+    }
     match run(app, &["sandbox", "get", id, "--output", "json"], 5).await {
         Ok(output) if output.exit_code == Some(0) => runtime_phase(&output),
         Ok(output) if runtime_missing(&output, id) => "missing",
@@ -619,9 +819,13 @@ async fn observe(app: &App) -> Result<()> {
 async fn reconcile(app: &App) -> Result<()> {
     let Some(PendingSandbox {
         id,
+        owner,
         state,
         image_ref,
         ttl_seconds,
+        repo_url,
+        vcpus: sb_vcpus,
+        memory_mib: sb_memory_mib,
     }) = pending(app).await?
     else {
         return Ok(());
@@ -649,31 +853,133 @@ async fn reconcile(app: &App) -> Result<()> {
         }
         // The workload has its own upper bound if the control plane cannot act on time.
         let watchdog = (ttl_seconds + RUNTIME_DEADLINE_GRACE).to_string();
-        let vcpus = LIMITS.vcpus.to_string();
-        let memory = format!("{}Mi", LIMITS.memory_mib);
-        let result = run(
-            app,
-            &[
-                "sandbox",
-                "create",
+        let vcpus = sb_vcpus.max(1).to_string();
+        let result = if app.0.docker {
+            let memory = format!("{}m", sb_memory_mib.max(256));
+            let env_pairs = secrets::owner_secrets(app, &owner)
+                .await
+                .unwrap_or_default();
+            let mcp_servers = mcp::enabled_servers(app, &owner).await.unwrap_or_default();
+            let opencode_model = if env_pairs.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY") {
+                Some("anthropic/claude-sonnet-4-6")
+            } else if env_pairs.iter().any(|(k, _)| k == "OPENAI_API_KEY") {
+                Some("openai/gpt-5")
+            } else if env_pairs.iter().any(|(k, _)| k == "GEMINI_API_KEY") {
+                Some("google/gemini-2.5-pro")
+            } else {
+                None
+            };
+            let env_file_path = format!("/tmp/kunemi-env-{id}.env");
+            let mut env_body = String::from("LANG=C.UTF-8\nLC_ALL=C.UTF-8\nTERM=xterm-256color\n");
+            let mut has_signing_key = false;
+            for (k, v) in &env_pairs {
+                if k == "GIT_SIGNING_KEY" {
+                    has_signing_key = true;
+                    env_body.push_str(&format!("KUNEMI_SIGNING_KEY_HEX={}\n", hex::encode(v)));
+                } else if !v.contains('\n') && !v.contains('\r') {
+                    env_body.push_str(&format!("{k}={v}\n"));
+                }
+            }
+            if !repo_url.is_empty() {
+                env_body.push_str(&format!("KUNEMI_REPO_URL={repo_url}\n"));
+            }
+            if !mcp_servers.is_empty() {
+                let mut map = serde_json::Map::new();
+                for (name, url) in &mcp_servers {
+                    map.insert(name.clone(), json!({"type": "http", "url": url}));
+                }
+                let mcp_json =
+                    serde_json::to_string(&json!({"mcpServers": map})).unwrap_or_default();
+                env_body.push_str(&format!("KUNEMI_MCP_JSON={mcp_json}\n"));
+            }
+            let _ = tokio::fs::write(&env_file_path, env_body).await;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &env_file_path,
+                    std::fs::Permissions::from_mode(0o600),
+                );
+            }
+            let mut boot_steps = vec!["mkdir -p /sandbox /root/.config/opencode".to_owned()];
+            if let Some(model) = opencode_model {
+                boot_steps.push(format!(
+                    "printf '{{\"model\":\"{model}\"}}\\n' > /root/.config/opencode/opencode.json"
+                ));
+            }
+            if has_signing_key {
+                boot_steps.push(
+                    "if [ -n \"$KUNEMI_SIGNING_KEY_HEX\" ]; then mkdir -p /root/.ssh && chmod 700 /root/.ssh && printf '%s' \"$KUNEMI_SIGNING_KEY_HEX\" | sed 's/../\\\\x&/g' | xargs -0 printf '%b' > /root/.ssh/signing_key && chmod 600 /root/.ssh/signing_key && if command -v git >/dev/null 2>&1; then git config --global gpg.format ssh && git config --global user.signingkey /root/.ssh/signing_key && git config --global commit.gpgsign true; fi; fi".to_owned(),
+                );
+            }
+            if !mcp_servers.is_empty() {
+                boot_steps.push(
+                    "if [ -n \"$KUNEMI_MCP_JSON\" ]; then printf '%s\\n' \"$KUNEMI_MCP_JSON\" > /sandbox/.mcp.json; fi".to_owned(),
+                );
+            }
+            if !repo_url.is_empty() {
+                boot_steps.push(
+                    "if [ -n \"$GITHUB_TOKEN\" ]; then git config --global credential.helper '!f() { echo \"username=x-access-token\"; echo \"password=$GITHUB_TOKEN\"; }; f'; fi".to_owned(),
+                );
+                boot_steps.push(
+                    "if [ -n \"$KUNEMI_REPO_URL\" ] && [ ! -d /sandbox/repo ] && command -v git >/dev/null 2>&1; then git clone --depth 1 \"$KUNEMI_REPO_URL\" /sandbox/repo || true; fi".to_owned(),
+                );
+            }
+            boot_steps.push(format!("exec sleep {watchdog}"));
+            let sleep_cmd = boot_steps.join(" && ");
+            let args: Vec<&str> = vec![
+                "run",
+                "-d",
                 "--name",
                 &id,
-                "--detach",
-                "--cpu",
+                "--cpus",
                 &vcpus,
                 "--memory",
                 &memory,
-                "--policy",
-                &app.0.policy,
-                "--from",
+                "--pids-limit",
+                "256",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--env-file",
+                &env_file_path,
+                "-w",
+                "/sandbox",
                 image,
-                "--",
-                "sleep",
-                &watchdog,
-            ],
-            90,
-        )
-        .await;
+                "/bin/sh",
+                "-c",
+                &sleep_cmd,
+            ];
+            let res = run(app, &args, 120).await;
+            let _ = tokio::fs::remove_file(&env_file_path).await;
+            res
+        } else {
+            let memory = format!("{}Mi", sb_memory_mib.max(256));
+            run(
+                app,
+                &[
+                    "sandbox",
+                    "create",
+                    "--name",
+                    &id,
+                    "--detach",
+                    "--cpu",
+                    &vcpus,
+                    "--memory",
+                    &memory,
+                    "--policy",
+                    &app.0.policy,
+                    "--from",
+                    image,
+                    "--",
+                    "sleep",
+                    &watchdog,
+                ],
+                90,
+            )
+            .await
+        };
         let state = if result.as_ref().is_ok_and(|out| out.exit_code == Some(0)) {
             "ready"
         } else {
@@ -684,6 +990,7 @@ async fn reconcile(app: &App) -> Result<()> {
         };
         sqlx::query(
             "UPDATE sandboxes SET state=$1,checked_at=$3,
+                 last_activity=CASE WHEN $1='ready' THEN $3 ELSE last_activity END,
                  expires=CASE WHEN $1='ready' THEN $3 + ttl_seconds ELSE 0 END
              WHERE id=$2 AND state='provisioning'",
         )
@@ -703,7 +1010,16 @@ async fn reconcile(app: &App) -> Result<()> {
             observed
         } else {
             let command = if starting { "start" } else { "stop" };
-            match run(app, &["sandbox", command, &id], 90).await {
+            let result = if app.0.docker {
+                if starting {
+                    run(app, &["start", &id], 60).await
+                } else {
+                    run(app, &["stop", "-t", "5", &id], 60).await
+                }
+            } else {
+                run(app, &["sandbox", command, &id], 90).await
+            };
+            match result {
                 Ok(result) if result.exit_code == Some(0) => match runtime_state(app, &id).await {
                     reported if settled(reported) => reported,
                     _ => state.as_str(),
@@ -721,6 +1037,7 @@ async fn reconcile(app: &App) -> Result<()> {
         };
         sqlx::query(
             "UPDATE sandboxes SET state=$2,checked_at=$3,retry_at=$3+10,
+                 last_activity=CASE WHEN $2='ready' THEN $3 ELSE last_activity END,
                  expires=CASE WHEN $2='ready' THEN $3+ttl_seconds
                               WHEN $2 IN ('stopped','missing') THEN 0 ELSE expires END
              WHERE id=$1 AND state=$4",
@@ -732,7 +1049,12 @@ async fn reconcile(app: &App) -> Result<()> {
         .execute(app.db())
         .await?;
     } else {
-        let deleted = match run(app, &["sandbox", "delete", &id], 30).await {
+        let delete_result = if app.0.docker {
+            run(app, &["rm", "-f", &id], 30).await
+        } else {
+            run(app, &["sandbox", "delete", &id], 30).await
+        };
+        let deleted = match delete_result {
             Ok(output)
                 if output.exit_code == Some(0)
                     && !output.stdout.to_ascii_lowercase().contains("pending")
@@ -835,6 +1157,7 @@ esac
             db,
             origin: String::new(),
             demo: false,
+            docker: false,
             invite: String::new(),
             stripe: None,
             billing_lock: tokio::sync::Mutex::new(()),

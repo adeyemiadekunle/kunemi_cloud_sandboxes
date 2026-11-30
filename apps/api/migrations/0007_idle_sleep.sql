@@ -1,0 +1,3 @@
+ALTER TABLE sandboxes
+    ADD COLUMN last_activity BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN idle_timeout_seconds BIGINT NOT NULL DEFAULT 1800;

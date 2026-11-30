@@ -9,11 +9,20 @@ export type SandboxLimits = {
   max_ttl_hours: number
   default_ttl_hours: number
 }
+export type ComputeTier = {
+  id: string
+  label: string
+  description: string
+  vcpus: number
+  memory_mib: number
+}
 export type SandboxConfig = {
   demo: boolean
+  registration_code_required?: boolean
   profiles: SandboxProfile[]
   can_stop: boolean
   sandbox_limits: SandboxLimits
+  compute_tiers?: ComputeTier[]
 }
 export type Sandbox = {
   id: string
@@ -22,8 +31,23 @@ export type Sandbox = {
   expires: number
   profile: string
   on_timeout: 'stop' | 'delete'
+  last_activity?: number
+  idle_timeout_seconds?: number
 }
 export type Output = { stdout: string; stderr: string; exit_code: number | null }
+export type SecretSummary = {
+  name: string
+  configured: boolean
+  hint: string | null
+  updated: number | null
+}
+export type McpServer = {
+  id: string
+  name: string
+  url: string
+  enabled: boolean
+  updated: number
+}
 
 export class ApiError extends Error {
   constructor(

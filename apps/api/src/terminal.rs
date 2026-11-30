@@ -60,8 +60,23 @@ async fn serve(mut socket: WebSocket, app: App, headers: HeaderMap, id: String) 
         close(&mut socket, close_code::POLICY, "Terminal access ended").await;
         return;
     };
+    sandbox::touch_activity(&app, &id).await;
     let mut terminal = if app.0.demo {
         Terminal::demo()
+    } else if app.0.docker {
+        match Terminal::docker(&app.0.cli, &id, &sandbox.profile) {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                eprintln!("Docker terminal startup failed for {id}: {error}");
+                close(
+                    &mut socket,
+                    close_code::ERROR,
+                    "Docker sandbox terminal unavailable",
+                )
+                .await;
+                return;
+            }
+        }
     } else {
         match Terminal::live(&app.0.cli, &id) {
             Ok(terminal) => terminal,
@@ -94,6 +109,7 @@ async fn serve(mut socket: WebSocket, app: App, headers: HeaderMap, id: String) 
                 }
             }
             _ = ping.tick() => {
+                sandbox::touch_activity(&app, &id).await;
                 if !matches!(timeout(SEND_TIMEOUT, socket.send(Message::Ping(Default::default()))).await, Ok(Ok(()))) {
                     break None;
                 }
@@ -166,6 +182,85 @@ impl Terminal {
                 "OpenShell terminal exit could not be confirmed",
             ),
         }
+    }
+
+    fn docker(cli: &str, id: &str, profile: &str) -> anyhow::Result<Self> {
+        let pty = native_pty_system().openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        let mut reader = pty.master.try_clone_reader()?;
+        let mut writer = pty.master.take_writer()?;
+        let agent_cmd = match profile {
+            "claude" => {
+                "if command -v claude >/dev/null 2>&1; then claude || true; fi; exec bash -l"
+            }
+            "opencode" => {
+                "if command -v opencode >/dev/null 2>&1; then opencode || true; fi; exec bash -l"
+            }
+            "codex" => "if command -v codex >/dev/null 2>&1; then codex || true; fi; exec bash -l",
+            "antigravity" => {
+                "if command -v agy >/dev/null 2>&1; then agy || true; fi; exec bash -l"
+            }
+            _ => "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec /bin/sh -l; fi",
+        };
+        let attach_script = format!(
+            "cd /sandbox/repo 2>/dev/null || cd /sandbox; \
+             if command -v tmux >/dev/null 2>&1; then \
+               exec tmux -u new-session -A -s kunemi '{agent_cmd}'; \
+             else \
+               {agent_cmd}; \
+             fi"
+        );
+        let mut command = CommandBuilder::new(cli);
+        command.args([
+            "exec",
+            "-it",
+            "-e",
+            "LANG=C.UTF-8",
+            "-e",
+            "LC_ALL=C.UTF-8",
+            "-e",
+            "TERM=xterm-256color",
+            "-w",
+            "/sandbox",
+            id,
+            "/bin/sh",
+            "-c",
+            &attach_script,
+        ]);
+        command.env("TERM", "xterm-256color");
+        for key in sandbox::PRIVATE_ENV {
+            command.env_remove(key);
+        }
+        let child = pty.slave.spawn_command(command)?;
+        drop(pty.slave);
+
+        let (input, mut incoming) = mpsc::channel::<Vec<u8>>(32);
+        let (outgoing, output) = mpsc::channel(32);
+        tokio::task::spawn_blocking(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(count) = reader.read(&mut buffer) {
+                if count == 0 || outgoing.blocking_send(buffer[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::task::spawn_blocking(move || {
+            while let Some(bytes) = incoming.blocking_recv() {
+                if writer.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            input,
+            output,
+            master: Some(pty.master),
+            child: Some(child),
+        })
     }
 
     fn live(cli: &str, id: &str) -> anyhow::Result<Self> {

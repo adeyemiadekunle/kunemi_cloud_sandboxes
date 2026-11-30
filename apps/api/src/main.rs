@@ -1,6 +1,8 @@
 mod auth;
 mod billing;
+mod mcp;
 mod sandbox;
+mod secrets;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -29,6 +31,7 @@ struct Config {
     db: PgPool,
     origin: String,
     demo: bool,
+    docker: bool,
     invite: String,
     stripe: Option<billing::Stripe>,
     billing_lock: tokio::sync::Mutex<()>,
@@ -152,6 +155,16 @@ fn api_router(app: App) -> Router {
         .route("/sandboxes/{id}/stop", post(sandbox::stop))
         .route("/sandboxes/{id}/start", post(sandbox::start))
         .route("/sandboxes/{id}/terminal", get(terminal::attach))
+        .route("/secrets", get(secrets::list))
+        .route(
+            "/secrets/{name}",
+            axum::routing::put(secrets::put).delete(secrets::remove),
+        )
+        .route("/mcp", get(mcp::list).post(mcp::create))
+        .route(
+            "/mcp/{id}",
+            axum::routing::patch(mcp::toggle).delete(mcp::remove),
+        )
         .fallback(|| async { Error(StatusCode::NOT_FOUND, "API route not found") })
         .layer(middleware::from_fn_with_state(app.clone(), api_guard))
         .with_state(app);
@@ -165,27 +178,30 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "false" => false,
         _ => return Err("APP_SERVE_WEB must be true or false".into()),
     };
-    let demo = match setting("APP_MODE", "demo").as_str() {
-        "demo" => true,
-        "live" => false,
-        _ => return Err("APP_MODE must be demo or live".into()),
+    let mode_name = setting("APP_MODE", "demo");
+    let (demo, docker) = match mode_name.as_str() {
+        "demo" => (true, false),
+        "docker" => (false, true),
+        "live" => (false, false),
+        _ => return Err("APP_MODE must be demo, docker, or live".into()),
     };
+    let live = !demo && !docker;
     let origin = setting("APP_ORIGIN", "http://127.0.0.1:3000");
     let url = reqwest::Url::parse(&origin)?;
-    if url.origin().ascii_serialization() != origin || (!demo && url.scheme() != "https") {
+    if url.origin().ascii_serialization() != origin || (live && url.scheme() != "https") {
         return Err("APP_ORIGIN must be a canonical origin. Live mode requires HTTPS.".into());
     }
     let invite = setting("REGISTRATION_CODE", "");
     let policy = setting("OPENSHELL_POLICY", "");
     let retain_workspace =
-        demo || setting("OPENSHELL_RETAIN_WORKSPACE", "false").parse::<bool>()?;
-    let profiles = sandbox::load_profiles(demo)?;
-    let stripe = if demo {
-        None
-    } else {
+        demo || docker || setting("OPENSHELL_RETAIN_WORKSPACE", "false").parse::<bool>()?;
+    let profiles = sandbox::load_profiles(demo, docker)?;
+    let stripe = if live {
         Some(billing::Stripe::from_env()?)
+    } else {
+        None
     };
-    if !demo && (invite.len() < 24 || !std::path::Path::new(&policy).is_file()) {
+    if live && (invite.len() < 24 || !std::path::Path::new(&policy).is_file()) {
         return Err("Live mode requires a registration code and policy file.".into());
     }
     let database = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
@@ -196,25 +212,30 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!().run(&db).await?;
     sqlx::query("INSERT INTO settings (key,value) VALUES ('mode', $1) ON CONFLICT(key) DO NOTHING")
-        .bind(if demo { "demo" } else { "live" })
+        .bind(&mode_name)
         .execute(&db)
         .await?;
     let db_mode: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='mode'")
         .fetch_one(&db)
         .await?;
-    if db_mode != if demo { "demo" } else { "live" } {
+    if db_mode != mode_name {
         return Err("Database belongs to another application mode".into());
     }
     let app = App(Arc::new(Config {
         db,
         origin,
         demo,
+        docker,
         invite,
         stripe,
         policy,
         retain_workspace,
         profiles,
-        cli: setting("OPENSHELL_BIN", "openshell"),
+        cli: if docker {
+            setting("DOCKER_BIN", "docker")
+        } else {
+            setting("OPENSHELL_BIN", "openshell")
+        },
         billing_lock: tokio::sync::Mutex::new(()),
         sandbox_slots: tokio::sync::Semaphore::new(8),
     }));
@@ -232,6 +253,28 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "Kunemi Cloud Sandboxes listening on {}",
         listener.local_addr()?
     );
-    axum::serve(listener, router).await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }

@@ -8,6 +8,12 @@
 
 ### Added
 
+- MCP servers management (`0010_mcp_servers.sql`, `/api/mcp` CRUD + enable/disable toggles, `MCP` dashboard view with quick-connect presets, live tools token in the launcher, and automatic `/sandbox/.mcp.json` provisioning on container boot).
+- Selectable compute tiers (`Micro`, `Small`, `Medium`, `Large` via `0009_sandbox_compute.sql`) wired to container CPU/RAM limits and auto-starting the selected agent CLI (`claude`, `opencode`, `codex`, `agy`) inside persistent `tmux` on Terminal connect.
+- AES-256-GCM encryption at rest for `user_secrets` (`SECRETS_ENCRYPTION_KEY`), hardened Docker sandbox isolation (`--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--pids-limit=256`, `0600` `--env-file` secret injection), and optional Git repository auto-cloning (`0008_sandbox_repo.sql`) using saved `GITHUB_TOKEN`.
+- Automatic idle sleep (`0007_idle_sleep.sql`, 30 min default configurable via `SANDBOX_IDLE_TIMEOUT_SECONDS`) with terminal/command activity tracking and one-click **Wake & Connect** that restores sleeping sandboxes and opens the terminal automatically.
+- Account secrets management (`/api/secrets` with PostgreSQL migration `0006_user_secrets.sql`, masked write-only hints, `Secrets` dashboard view, and inline API key / GitHub token / signing key popovers in the sandbox launcher).
+- Multi-stage `Dockerfile`, `.dockerignore`, and full-stack `app` service in `compose.yaml` with health checks and graceful `SIGTERM` shutdown for hosting Kunemi Cloud on Docker.
 - Dark sandbox inventory, searchable agent kits with copyable CLI commands, and a dedicated launch page with a live run summary built with UI SDK and Tailwind CSS.
 - On-demand interactive browser terminal with detach and reconnect controls.
 
@@ -31,6 +37,7 @@
 
 ### Changed
 
+- Redesigned the Kunemi Cloud dashboard with an obsidian/cobalt aesthetic using UI SDK (`Field`, `Input`, `Select`, `Popover`, `Avatar`, `SegmentedControl`, `Separator`, `Meter`, `Radio`, `Tabs`, `Button`), a live conversational launcher bar, a dismissible demo banner, a light/dark/system theme switcher, and responsive mobile navigation.
 - Loaded UI SDK defaults through the global Tailwind stylesheet.
 - The launcher and inventory read compute, time, and quota limits from the Rust API.
 - Interactive terminals send keepalive pings and distinguish OpenShell failures from clean exits.
