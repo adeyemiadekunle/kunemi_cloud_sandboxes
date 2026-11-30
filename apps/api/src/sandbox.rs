@@ -1157,6 +1157,7 @@ esac
             db,
             origin: String::new(),
             demo: false,
+            docker: false,
             invite: String::new(),
             stripe: None,
             billing_lock: tokio::sync::Mutex::new(()),
