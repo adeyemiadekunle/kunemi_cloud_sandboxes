@@ -6,8 +6,7 @@ use tokio::{
 };
 
 const SHELL: &str = "shell";
-const SANDBOX_COLUMNS: &str =
-    "id,label,state,expires,profile,ttl_seconds,on_timeout,last_activity,idle_timeout_seconds,repo_url,compute_tier,vcpus,memory_mib";
+const SANDBOX_COLUMNS: &str = "id,label,state,expires,profile,ttl_seconds,on_timeout,last_activity,idle_timeout_seconds,repo_url,compute_tier,vcpus,memory_mib";
 const RUNTIME_DEADLINE_GRACE: i64 = 300;
 const DEFAULT_IDLE_TIMEOUT_SECONDS: i64 = 1800;
 const GLOBAL_ACTIVE_LIMIT: i64 = 32;
@@ -264,7 +263,10 @@ pub async fn create(
         .find(|profile| profile.id == requested)
         .ok_or(Error::invalid("Sandbox profile is unavailable"))?;
     let accepted = secrets::accepted_for_profile(profile.id);
-    if !accepted.is_empty() && !secrets::has_any_secret(&app, &user.id, accepted).await? {
+    if (app.0.demo || app.0.docker)
+        && !accepted.is_empty()
+        && !secrets::has_any_secret(&app, &user.id, accepted).await?
+    {
         return Err(Error::invalid(match profile.id {
             "claude" => "Save your Anthropic API key in Secrets before launching Claude Code",
             "codex" => "Save your OpenAI API key in Secrets before launching Codex",
@@ -282,7 +284,9 @@ pub async fn create(
     let repo_url = input.repo_url.as_deref().unwrap_or("").trim().to_owned();
     if !repo_url.is_empty() {
         let valid_url = repo_url.len() <= 512
-            && !repo_url.chars().any(|c| c.is_whitespace() || c.is_control())
+            && !repo_url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
             && reqwest::Url::parse(&repo_url)
                 .ok()
                 .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some());
@@ -293,9 +297,11 @@ pub async fn create(
         }
     }
     let (compute_tier, vcpus, memory_mib) = match input.compute.as_deref() {
-        None | Some("") | Some("default") => {
-            ("micro".to_owned(), i16::from(LIMITS.vcpus), i32::from(LIMITS.memory_mib))
-        }
+        None | Some("") | Some("default") => (
+            "micro".to_owned(),
+            i16::from(LIMITS.vcpus),
+            i32::from(LIMITS.memory_mib),
+        ),
         Some(requested_tier) => {
             let tier = COMPUTE_TIERS
                 .iter()
@@ -608,7 +614,15 @@ pub async fn exec(
     if app.0.docker {
         let output = run(
             &app,
-            &["exec", "-w", "/sandbox", &sandbox.id, "/bin/sh", "-c", command],
+            &[
+                "exec",
+                "-w",
+                "/sandbox",
+                &sandbox.id,
+                "/bin/sh",
+                "-c",
+                command,
+            ],
             25,
         )
         .await?;
@@ -842,7 +856,9 @@ async fn reconcile(app: &App) -> Result<()> {
         let vcpus = sb_vcpus.max(1).to_string();
         let result = if app.0.docker {
             let memory = format!("{}m", sb_memory_mib.max(256));
-            let env_pairs = secrets::owner_secrets(app, &owner).await.unwrap_or_default();
+            let env_pairs = secrets::owner_secrets(app, &owner)
+                .await
+                .unwrap_or_default();
             let mcp_servers = mcp::enabled_servers(app, &owner).await.unwrap_or_default();
             let opencode_model = if env_pairs.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY") {
                 Some("anthropic/claude-sonnet-4-6")
@@ -855,8 +871,12 @@ async fn reconcile(app: &App) -> Result<()> {
             };
             let env_file_path = format!("/tmp/kunemi-env-{id}.env");
             let mut env_body = String::from("LANG=C.UTF-8\nLC_ALL=C.UTF-8\nTERM=xterm-256color\n");
+            let mut has_signing_key = false;
             for (k, v) in &env_pairs {
-                if !v.contains('\n') && !v.contains('\r') {
+                if k == "GIT_SIGNING_KEY" {
+                    has_signing_key = true;
+                    env_body.push_str(&format!("KUNEMI_SIGNING_KEY_HEX={}\n", hex::encode(v)));
+                } else if !v.contains('\n') && !v.contains('\r') {
                     env_body.push_str(&format!("{k}={v}\n"));
                 }
             }
@@ -868,7 +888,8 @@ async fn reconcile(app: &App) -> Result<()> {
                 for (name, url) in &mcp_servers {
                     map.insert(name.clone(), json!({"type": "http", "url": url}));
                 }
-                let mcp_json = serde_json::to_string(&json!({"mcpServers": map})).unwrap_or_default();
+                let mcp_json =
+                    serde_json::to_string(&json!({"mcpServers": map})).unwrap_or_default();
                 env_body.push_str(&format!("KUNEMI_MCP_JSON={mcp_json}\n"));
             }
             let _ = tokio::fs::write(&env_file_path, env_body).await;
@@ -885,6 +906,11 @@ async fn reconcile(app: &App) -> Result<()> {
                 boot_steps.push(format!(
                     "printf '{{\"model\":\"{model}\"}}\\n' > /root/.config/opencode/opencode.json"
                 ));
+            }
+            if has_signing_key {
+                boot_steps.push(
+                    "if [ -n \"$KUNEMI_SIGNING_KEY_HEX\" ]; then mkdir -p /root/.ssh && chmod 700 /root/.ssh && printf '%s' \"$KUNEMI_SIGNING_KEY_HEX\" | sed 's/../\\\\x&/g' | xargs -0 printf '%b' > /root/.ssh/signing_key && chmod 600 /root/.ssh/signing_key && if command -v git >/dev/null 2>&1; then git config --global gpg.format ssh && git config --global user.signingkey /root/.ssh/signing_key && git config --global commit.gpgsign true; fi; fi".to_owned(),
+                );
             }
             if !mcp_servers.is_empty() {
                 boot_steps.push(

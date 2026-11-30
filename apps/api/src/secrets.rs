@@ -52,8 +52,8 @@ fn decrypt_value(owner: &str, name: &str, stored: &str) -> Result<String> {
     let Some((nonce_hex, body_hex)) = rest.split_once(':') else {
         return Err(Error::unavailable("Stored secret format is invalid"));
     };
-    let nonce_vec = hex::decode(nonce_hex)
-        .map_err(|_| Error::unavailable("Stored secret nonce is invalid"))?;
+    let nonce_vec =
+        hex::decode(nonce_hex).map_err(|_| Error::unavailable("Stored secret nonce is invalid"))?;
     let nonce_arr: [u8; 12] = nonce_vec
         .try_into()
         .map_err(|_| Error::unavailable("Stored secret nonce length is invalid"))?;
@@ -140,10 +140,7 @@ fn mask_hint(value: &str) -> String {
     }
 }
 
-pub async fn list(
-    State(app): State<App>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<SecretSummary>>> {
+pub async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<SecretSummary>>> {
     let user = auth::user(&app, &headers).await?;
     let rows: Vec<(String, String, i64)> =
         sqlx::query_as("SELECT name, value, updated FROM user_secrets WHERE owner=$1")

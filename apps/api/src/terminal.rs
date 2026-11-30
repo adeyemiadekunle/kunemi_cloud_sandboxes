@@ -194,7 +194,9 @@ impl Terminal {
         let mut reader = pty.master.try_clone_reader()?;
         let mut writer = pty.master.take_writer()?;
         let agent_cmd = match profile {
-            "claude" => "if command -v claude >/dev/null 2>&1; then claude || true; fi; exec bash -l",
+            "claude" => {
+                "if command -v claude >/dev/null 2>&1; then claude || true; fi; exec bash -l"
+            }
             "opencode" => {
                 "if command -v opencode >/dev/null 2>&1; then opencode || true; fi; exec bash -l"
             }

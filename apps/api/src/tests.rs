@@ -306,6 +306,18 @@ async fn sandbox_profile_must_be_available_and_is_saved(db: PgPool) {
     };
     let (status, _, _) = launch("unavailable").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = launch("antigravity").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(
+        &api,
+        Method::PUT,
+        "/api/secrets/GEMINI_API_KEY",
+        Some(&cookie),
+        Some(ORIGIN),
+        json!({"value":"test-gemini-secret-123456"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let (status, _, created) = launch("antigravity").await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(created["profile"], "antigravity");

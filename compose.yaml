@@ -15,12 +15,60 @@ services:
       timeout: 3s
       retries: 15
 
+  sandbox-shell:
+    image: kunemi-sandbox-shell:local
+    build: ./images/shell
+    entrypoint: ['true']
+    restart: 'no'
+
+  sandbox-claude:
+    image: kunemi-sandbox-claude:local
+    build: ./images/claude
+    entrypoint: ['true']
+    restart: 'no'
+
+  sandbox-codex:
+    image: kunemi-sandbox-codex:local
+    build: ./images/codex
+    entrypoint: ['true']
+    restart: 'no'
+
+  sandbox-opencode:
+    image: kunemi-sandbox-opencode:local
+    build:
+      context: ./images/opencode
+      platforms:
+        - linux/amd64
+    platform: linux/amd64
+    entrypoint: ['true']
+    restart: 'no'
+
+  sandbox-antigravity:
+    image: kunemi-sandbox-antigravity:local
+    build:
+      context: ./images/antigravity
+      platforms:
+        - linux/amd64
+    platform: linux/amd64
+    entrypoint: ['true']
+    restart: 'no'
+
   app:
     build: .
     user: '0:0'
     depends_on:
       db:
         condition: service_healthy
+      sandbox-shell:
+        condition: service_completed_successfully
+      sandbox-claude:
+        condition: service_completed_successfully
+      sandbox-codex:
+        condition: service_completed_successfully
+      sandbox-opencode:
+        condition: service_completed_successfully
+      sandbox-antigravity:
+        condition: service_completed_successfully
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
@@ -31,7 +79,7 @@ services:
       APP_WEB_DIR: /app/web
       DATABASE_URL: postgresql://kunemi_cloud_sandboxes:kunemi_cloud_sandboxes@db:5432/kunemi_cloud_sandboxes
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-}
-      DOCKER_SANDBOX_IMAGE: ${DOCKER_SANDBOX_IMAGE:-node:22-bookworm-slim}
+      DOCKER_SANDBOX_IMAGE: ${DOCKER_SANDBOX_IMAGE:-kunemi-sandbox-shell:local}
       REGISTRATION_CODE: ${REGISTRATION_CODE:-}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
