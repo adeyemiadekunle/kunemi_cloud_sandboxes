@@ -52,7 +52,7 @@ const kits = {
 const statusOptions = [
   { value: 'all', label: 'All statuses' },
   { value: 'active', label: 'Active' },
-  { value: 'stopped', label: 'Stopped' },
+  { value: 'stopped', label: 'Sleeping' },
 ]
 
 function kitInfo(id: string) {
@@ -65,6 +65,7 @@ function active(sandbox: Sandbox) {
 
 function statusLabel(state: string) {
   if (state === 'ready') return 'Running'
+  if (state === 'stopped') return 'Sleeping'
   if (state === 'unknown') return 'Unconfirmed'
   return state.charAt(0).toUpperCase() + state.slice(1)
 }

@@ -69,7 +69,7 @@ test('a customer can register, launch, connect, delete and sign back in', async 
 
   page.once('dialog', (dialog) => dialog.accept())
   await page.getByRole('button', { name: 'Stop', exact: true }).click()
-  await expect(page.getByText('Stopped', { exact: true })).toBeVisible()
+  await expect(page.getByText('Sleeping', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Start', exact: true }).click()
   await expect(page.getByRole('tab', { name: 'Terminal', exact: true })).toBeEnabled()
 

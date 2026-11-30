@@ -993,6 +993,12 @@ input::placeholder,
   background: var(--success-bg);
 }
 
+.status.stopped {
+  color: var(--amber);
+  border-color: rgba(244, 182, 68, 0.35);
+  background: var(--amber-soft);
+}
+
 .status.error,
 .status.missing,
 .terminal-connection.error {
